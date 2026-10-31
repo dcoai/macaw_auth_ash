@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `mix hex.audit` runs in CI, so a locked package with a security advisory fails the pipeline. phoenix_html is locked at 4.4.0 (EEF-CVE-2026-117645). assent 0.2.13 (EEF-CVE-2026-117656, Sign in with Apple) stays, because ash_authentication 4.x requires `< 0.3.0`; it is acknowledged by its id, and the README and spec/00 §2 say an Apple strategy is unsafe until ash_authentication allows assent 0.3.2 (#8, macaw#214).
+
 ## v0.3.4 (2026-10-30)
 
 - A user's session subject is AshAuthentication's own (`AshAuthentication.user_to_subject/1` on a record carrying only the id), never a second hand-built spelling, so listing and revoking a deleted user's sessions keep finding them (#4, macaw#188 A2).

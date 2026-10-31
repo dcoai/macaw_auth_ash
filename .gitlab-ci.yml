@@ -57,6 +57,14 @@ spelling:
 
 # Every spec link resolves (ci/spec_links.exs): links into another Macaw
 # repository's spec are checked by shape here, where no sibling checkout exists.
+# No locked package has a security advisory or is retired (dco-tek/macaw/macaw#214):
+# `mix hex.audit` exits 1 on one; mix.exs acknowledges only the listed ids.
+audit:
+  extends: .elixir
+  stage: check
+  script:
+    - mix hex.audit
+
 spec-links:
   image: $ELIXIR_IMAGE
   stage: check

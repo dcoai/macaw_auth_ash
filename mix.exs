@@ -19,6 +19,12 @@ defmodule Macaw.Auth.Ash.MixProject do
           "resources behind the Macaw.Auth contract, with an LDAP sign-in strategy.",
       source_url: @source_url,
       package: package(),
+      # Acknowledged advisories, each by its exact id (`mix hex.audit` in CI fails on any
+      # other, dco-tek/macaw/macaw#214). EEF-CVE-2026-117656: assent's Sign in with Apple
+      # strategy lets the unsigned `user` callback parameter override the verified token's
+      # claims; fixed in assent 0.3.2, which ash_authentication 4.x (`< 0.3.0`) can't take.
+      # Nothing here uses the Apple strategy (spec/00 §2).
+      hex: [ignore_advisories: ["EEF-CVE-2026-117656"]],
       docs: [
         main: "readme",
         extras: ["README.md", "CHANGELOG.md"],

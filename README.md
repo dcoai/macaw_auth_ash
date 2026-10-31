@@ -58,6 +58,10 @@ and the user resource's `token_lifetime` is a session's absolute limit, so set i
 - **The notifier.** A revocation through Ash rather than `Macaw.Auth.revoke/2` (AshAuthentication's sign-out, a revoke by jti, log-out-everywhere) still reaches the user's open pages at once: `Macaw.Auth.Ash.Notifier` announces revocations it is notified of, and the extension announces log-out-everywhere's bulk revocation, which sends no notifications.
 - **LDAP.** `ldap :nas do source {MyApp.Directory, :nas, []} ... end` in the user resource's `strategies` signs a user in against a directory with macaw_auth's escaping, TLS rules (`allow_plaintext: false`), required group and role mapping, provisions their row at first sign-in, and re-derives their roles at every one. A row another source owns is never taken over.
 
+## Sign in with Apple is unsafe here
+
+ash_authentication 4.x holds assent below 0.3.0, and every assent before 0.3.2 lets a Sign in with Apple callback's unsigned `user` parameter override the verified token's identity (EEF-CVE-2026-117656). Don't add an Apple strategy to your user resource until ash_authentication allows assent 0.3.2.
+
 ## The second factor is unsupported
 
 AshAuthentication 4.x, the stable line this library targets, has no TOTP strategy (5.0, a release candidate as this is written, adds one). So under this backend every user reports `second_factor: :none`, no session owes the step, and `Macaw.Auth.verify_second_factor/3` refuses with `{:error, :unsupported}`. The conformance kit runs with its second-factor block pending, saying so in every test run, rather than passed by a stub. A host that needs a second factor today uses macaw_auth's native backend; this one gains it when AshAuthentication 5.0 is final.
