@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- surfex `~> 0.11.0` (dev and test only): `mix surfex.status` reports what it did under 0.10.0, its triangle gaps now grouped by spec file; `.surfex.exs` passes 0.11's key validation unchanged (#11).
 - `mix hex.audit` runs in CI, so a locked package with a security advisory fails the pipeline. phoenix_html is locked at 4.4.0 (EEF-CVE-2026-117645). assent 0.2.13 (EEF-CVE-2026-117656, Sign in with Apple) stays, because ash_authentication 4.x requires `< 0.3.0`; it is acknowledged by its id in `ci/advisories_allowlist.exs` (the family's `ci/advisories.exs` guard, which fails on a stale entry, #9), and the README and spec/00 §2 say an Apple strategy is unsafe until ash_authentication allows assent 0.3.2 (#8, macaw#214).
 
 ## v0.3.4 (2026-10-30)
