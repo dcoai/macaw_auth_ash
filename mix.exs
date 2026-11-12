@@ -52,7 +52,7 @@ defmodule Macaw.Auth.Ash.MixProject do
     [
       {:macaw_auth, "~> 0.4.1"},
       {:ash, "~> 3.7"},
-      {:ash_authentication, "~> 4.15"},
+      {:ash_authentication, "~> 4.15 and >= 4.15.1"},
       {:ash_sqlite, "~> 0.3", only: :test},
       {:ecto_sqlite3, "~> 0.17", only: :test},
       # The test app's policies (Ash.Policy.Authorizer) need a SAT solver; this one is pure Elixir.
