@@ -37,6 +37,14 @@ a password sign-in's discarded token is announced to nobody
 log-out-everywhere of a user with two sessions tells a subscriber both ids (one message each), and the user has no sessions left
 ```
 
+```test:ash-notify-password-change
+with apply_on_password_change?, changing the password of a user with two sessions (a non-atomic update) tells a subscriber both ids, one message each, and the user has no sessions left
+```
+
+```test:ash-notify-password-reset
+with apply_on_password_change?, resetting the password with a reset token (a non-atomic update) tells a subscriber both ids, one message each, and the user has no sessions left
+```
+
 ## 3. The announcement {#ash-announce-call}
 
 `Macaw.Auth.Ash.Notifier.announce/2` (`resource`, `records`) groups token rows by subject, turns each subject into its user's id (`Macaw.Auth.Ash.Sessions.subject_user_id/2`; another resource's subjects are skipped), and calls **`Macaw.Auth.announce_revoked(user_id, jtis)`**: macaw_auth's public way to tell a user's open pages that sessions ended, over whichever channel macaw_auth is configured with (a `Registry`, or Phoenix.PubSub). `:ok`.

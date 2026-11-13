@@ -62,6 +62,60 @@ defmodule Macaw.Auth.Ash.NotifierTest do
     assert Auth.list_sessions(user.id) == []
   end
 
+  # With apply_on_password_change?, a password change revokes the user's
+  # tokens through the same bulk action as log-out-everywhere. Both of the
+  # installer's password changes are non-atomic, the case
+  # EEF-CVE-2026-110826 left unrevoked (macaw_auth_ash#19).
+  @tag verifies: "ash-notify-password-change"
+  test "changing the password tells every open page", %{user: user, creds: creds} do
+    {:ok, _, first} = Auth.create_session(user)
+    {:ok, _, second} = Auth.create_session(user)
+    :ok = Auth.subscribe(user.id)
+
+    User
+    |> Ash.get!(user.id, authorize?: false)
+    |> Ash.Changeset.for_update(
+      :change_password,
+      %{
+        current_password: creds.password,
+        password: "a new password",
+        password_confirmation: "a new password"
+      },
+      authorize?: false
+    )
+    |> Ash.update!()
+
+    assert_revoked_and_told(user, [first, second])
+  end
+
+  @tag verifies: "ash-notify-password-reset"
+  test "resetting the password with a reset token tells every open page", %{
+    user: user,
+    creds: creds
+  } do
+    {:ok, _, first} = Auth.create_session(user)
+    {:ok, _, second} = Auth.create_session(user)
+    {:ok, strategy} = AshAuthentication.Info.strategy(User, :password)
+
+    :ok =
+      AshAuthentication.Strategy.action(strategy, :reset_request, %{
+        "username" => creds.username
+      })
+
+    user_id = user.id
+    assert_receive {:reset_token, ^user_id, reset_token}
+    :ok = Auth.subscribe(user.id)
+
+    {:ok, _} =
+      AshAuthentication.Strategy.action(strategy, :reset, %{
+        "reset_token" => reset_token,
+        "password" => "a new password",
+        "password_confirmation" => "a new password"
+      })
+
+    assert_revoked_and_told(user, [first, second])
+  end
+
   @tag verifies: "ash-notify-own-once"
   test "Macaw's own revocation is told once", %{user: user} do
     {:ok, _, session} = Auth.create_session(user)
@@ -220,6 +274,28 @@ defmodule Macaw.Auth.Ash.NotifierTest do
 
     # The hidden channel is gone: a {:announce, …} revocation revokes nothing.
     assert Macaw.Auth.Ash.revoke_sessions({:announce, user.id, ["a"]}, []) == {nil, []}
+  end
+
+  # Each session is told once, in a message naming it alone, and none is
+  # left. Today a password reset also announces tokens that aren't
+  # sessions (the reset token, and the sign-in token the reset mints), so
+  # ids other than the sessions' are tolerated; macaw_auth_ash#21 makes
+  # this exact.
+  defp assert_revoked_and_told(user, sessions) do
+    expected = Enum.map(sessions, & &1.id)
+    told = told_ids(expected, [])
+
+    assert Enum.sort(Enum.filter(told, &(&1 in expected))) == Enum.sort(expected)
+    assert Auth.list_sessions(user.id) == []
+  end
+
+  # Every id told, until the sessions have all been told and nothing more comes.
+  defp told_ids(expected, told) do
+    receive do
+      {:sessions_revoked, [id]} -> told_ids(expected, [id | told])
+    after
+      if(Enum.all?(expected, &(&1 in told)), do: 100, else: 1_000) -> told
+    end
   end
 
   defp log_out_everywhere(user) do

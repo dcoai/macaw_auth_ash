@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tests: a password change and a password reset under `apply_on_password_change?` revoke the user's sessions and tell their open pages (spec/04 §2). Both fail on ash_authentication 4.15.0. The test user now has the installer's `change_password` and `reset_password_with_token` actions, with the option on (#19, #20).
 - ash_authentication `~> 4.15 and >= 4.15.1`, so no host resolves 4.15.0. EEF-CVE-2026-110826: with `apply_on_password_change?`, a non-atomic password change or reset left the user's stored tokens unrevoked, and the revocation announcement (spec/04 §2) never went out. The lock takes ecto 3.14.3 (EEF-CVE-2026-118391) and ash_sql 0.8.8 (0.8.4 is retired) (#16).
 - surfex `~> 0.11.0` (dev and test only): `mix surfex.status` reports what it did under 0.10.0, its triangle gaps now grouped by spec file; `.surfex.exs` passes 0.11's key validation unchanged (#11).
 - `mix hex.audit` runs in CI, so a locked package with a security advisory fails the pipeline. phoenix_html is locked at 4.4.0 (EEF-CVE-2026-117645). assent 0.2.13 (EEF-CVE-2026-117656, Sign in with Apple) stays, because ash_authentication 4.x requires `< 0.3.0`; it is acknowledged by its id in `ci/advisories_allowlist.exs` (the family's `ci/advisories.exs` guard, which fails on a stale entry, #9), and the README and spec/00 §2 say an Apple strategy is unsafe until ash_authentication allows assent 0.3.2 (#8, macaw#214).

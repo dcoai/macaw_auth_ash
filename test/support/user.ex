@@ -32,6 +32,12 @@ defmodule Macaw.Auth.Ash.Test.User do
         identity_field(:username)
         hashed_password_field(:hashed_password)
         hash_provider(Macaw.Auth.Ash.Test.Hash)
+
+        resettable do
+          sender(Macaw.Auth.Ash.Test.ResetSender)
+          password_reset_action_name(:reset_password_with_token)
+          request_password_reset_action_name(:request_password_reset_token)
+        end
       end
 
       ldap :nas do
@@ -46,7 +52,8 @@ defmodule Macaw.Auth.Ash.Test.User do
 
     add_ons do
       log_out_everywhere do
-        apply_on_password_change?(false)
+        # As `mix ash_authentication.install` writes it (macaw_auth_ash#19).
+        apply_on_password_change?(true)
       end
     end
   end
@@ -87,6 +94,47 @@ defmodule Macaw.Auth.Ash.Test.User do
 
     update :disable do
       change(set_attribute(:disabled_at, &DateTime.utc_now/0))
+    end
+
+    # The installer's two password changes, both non-atomic: the ones
+    # EEF-CVE-2026-110826 left unrevoked before ash_authentication 4.15.1.
+    update :change_password do
+      require_atomic?(false)
+      accept([])
+      argument(:current_password, :string, sensitive?: true, allow_nil?: false)
+      argument(:password, :string, sensitive?: true, allow_nil?: false)
+      argument(:password_confirmation, :string, sensitive?: true, allow_nil?: false)
+
+      validate(confirm(:password, :password_confirmation))
+
+      validate(
+        {AshAuthentication.Strategy.Password.PasswordValidation,
+         strategy_name: :password, password_argument: :current_password}
+      )
+
+      change({AshAuthentication.Strategy.Password.HashPasswordChange, strategy_name: :password})
+    end
+
+    read :get_by_username do
+      get_by(:username)
+    end
+
+    action :request_password_reset_token do
+      argument(:username, :string, allow_nil?: false)
+
+      run({AshAuthentication.Strategy.Password.RequestPasswordReset, action: :get_by_username})
+    end
+
+    update :reset_password_with_token do
+      require_atomic?(false)
+      argument(:reset_token, :string, allow_nil?: false, sensitive?: true)
+      argument(:password, :string, allow_nil?: false, sensitive?: true)
+      argument(:password_confirmation, :string, allow_nil?: false, sensitive?: true)
+
+      validate(AshAuthentication.Strategy.Password.ResetTokenValidation)
+      validate(AshAuthentication.Strategy.Password.PasswordConfirmationValidation)
+      change(AshAuthentication.Strategy.Password.HashPasswordChange)
+      change(AshAuthentication.GenerateTokenChange)
     end
   end
 end
