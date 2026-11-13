@@ -7,7 +7,12 @@ Known when v0.1.0 was released (macaw_compose#53):
 - **`must_change_password` isn't mapped:** every user reports false, so no session owes a password change under this backend. The contract's step exists ([macaw_auth 01 §4](https://github.com/dcoai/macaw_auth/blob/main/spec/01-contract.md#auth-steps)); nothing configures a field for it.
 - **No generator for the host's resources.** A host writes its user and token resources itself, with the extension, the notifier, a unique identity on the username, and the fields it names in the configuration; the test app's are the worked example.
 - **An extra token per password sign-in.** AshAuthentication 4.15's password sign-in always signs a token; `Macaw.Auth.Ash` revokes it at once, quietly ([01 §2](01-backend.md#ash-authenticate)), so each password sign-in leaves a revocation row in the token resource until the expunger removes it at the token's expiry.
+- **A reset's own sign-in token is revoked with the rest.** Under `apply_on_password_change?`, the sign-in token AshAuthentication's `reset_password_with_token` signs is stored before the password change revokes the user's stored tokens, so it is revoked at once (AshAuthentication's behavior). It is no Macaw session, and nothing here uses it: a host signs the user in through `Macaw.Auth` after a reset, as after any password change ([04 §3](04-notifier.md#ash-announce-call)).
 - **What the directory says beyond the username, roles and display name isn't stored** ([05 §4](05-ldap-strategy.md#ash-ldap-provision)).
+
+```test:ash-reset-token-revoked
+with apply_on_password_change?, the sign-in token a password reset signs is revoked when the reset completes, and no page is told of it
+```
 
 ```test:ash-must-change-unmapped
 every user under this backend reports must_change_password false, and a fresh session's pending step is nil

@@ -96,14 +96,7 @@ defmodule Macaw.Auth.Ash.NotifierTest do
     {:ok, _, first} = Auth.create_session(user)
     {:ok, _, second} = Auth.create_session(user)
     {:ok, strategy} = AshAuthentication.Info.strategy(User, :password)
-
-    :ok =
-      AshAuthentication.Strategy.action(strategy, :reset_request, %{
-        "username" => creds.username
-      })
-
-    user_id = user.id
-    assert_receive {:reset_token, ^user_id, reset_token}
+    reset_token = request_reset(creds)
     :ok = Auth.subscribe(user.id)
 
     {:ok, _} =
@@ -112,6 +105,47 @@ defmodule Macaw.Auth.Ash.NotifierTest do
         "password" => "a new password",
         "password_confirmation" => "a new password"
       })
+
+    assert_revoked_and_told(user, [first, second])
+  end
+
+  # spec/06's limit: the reset's own sign-in token is stored before the
+  # password change revokes the user's tokens, so it is revoked too; it is
+  # no session, so it isn't told.
+  @tag verifies: "ash-reset-token-revoked"
+  test "a reset's own sign-in token is revoked at once, and told to nobody", %{
+    user: user,
+    creds: creds
+  } do
+    {:ok, strategy} = AshAuthentication.Info.strategy(User, :password)
+    reset_token = request_reset(creds)
+    :ok = Auth.subscribe(user.id)
+
+    {:ok, reset_user} =
+      AshAuthentication.Strategy.action(strategy, :reset, %{
+        "reset_token" => reset_token,
+        "password" => "a new password",
+        "password_confirmation" => "a new password"
+      })
+
+    {:ok, %{"jti" => jti}} = AshAuthentication.Jwt.peek(reset_user.__metadata__.token)
+    assert TokenResource.Actions.jti_revoked?(Token, jti)
+    refute_receive {:sessions_revoked, _}
+  end
+
+  # A pending reset token is a stored token of the user's, revoked with the
+  # sessions, and no session: it isn't told (macaw_auth_ash#21).
+  @tag verifies: "ash-notify-sessions-only"
+  test "log-out-everywhere with a reset pending tells only the sessions", %{
+    user: user,
+    creds: creds
+  } do
+    {:ok, _, first} = Auth.create_session(user)
+    {:ok, _, second} = Auth.create_session(user)
+    _reset_token = request_reset(creds)
+    :ok = Auth.subscribe(user.id)
+
+    log_out_everywhere(user)
 
     assert_revoked_and_told(user, [first, second])
   end
@@ -252,18 +286,23 @@ defmodule Macaw.Auth.Ash.NotifierTest do
   end
 
   @tag verifies: "ash-announce-call"
-  test "announce/2 tells each subject's user of its jtis, skipping other resources' subjects", %{
-    user: user
-  } do
+  test "announce/2 tells each subject's user of its sessions' jtis, skipping other resources' subjects and tokens that aren't sessions",
+       %{
+         user: user
+       } do
     {other, _} = Fixtures.user!(%{})
     :ok = Auth.subscribe(user.id)
     :ok = Auth.subscribe(other.id)
 
+    session = %{"macaw_auth" => %{}}
+
     rows = [
-      %{subject: "user?id=#{user.id}", jti: "a"},
-      %{subject: "other_thing?id=#{other.id}", jti: "x"},
-      %{subject: "user?id=#{user.id}", jti: "b"},
-      %{subject: "user?id=#{other.id}", jti: "c"}
+      %{subject: "user?id=#{user.id}", jti: "a", extra_data: session},
+      %{subject: "other_thing?id=#{other.id}", jti: "x", extra_data: session},
+      %{subject: "user?id=#{user.id}", jti: "b", extra_data: session},
+      %{subject: "user?id=#{user.id}", jti: "reset", extra_data: %{}},
+      %{subject: "user?id=#{user.id}", jti: "minted", extra_data: nil},
+      %{subject: "user?id=#{other.id}", jti: "c", extra_data: session}
     ]
 
     assert Notifier.announce(Token, rows) == :ok
@@ -276,26 +315,29 @@ defmodule Macaw.Auth.Ash.NotifierTest do
     assert Macaw.Auth.Ash.revoke_sessions({:announce, user.id, ["a"]}, []) == {nil, []}
   end
 
-  # Each session is told once, in a message naming it alone, and none is
-  # left. Today a password reset also announces tokens that aren't
-  # sessions (the reset token, and the sign-in token the reset mints), so
-  # ids other than the sessions' are tolerated; macaw_auth_ash#21 makes
-  # this exact.
+  # Each session is told once, in a message naming it alone; nothing else
+  # is told (a token that isn't a session, such as a reset token, never is,
+  # macaw_auth_ash#21), and no session is left.
   defp assert_revoked_and_told(user, sessions) do
-    expected = Enum.map(sessions, & &1.id)
-    told = told_ids(expected, [])
+    told =
+      for _ <- sessions do
+        assert_receive {:sessions_revoked, [id]}
+        id
+      end
 
-    assert Enum.sort(Enum.filter(told, &(&1 in expected))) == Enum.sort(expected)
+    refute_receive {:sessions_revoked, _}
+    assert Enum.sort(told) == Enum.sort(Enum.map(sessions, & &1.id))
     assert Auth.list_sessions(user.id) == []
   end
 
-  # Every id told, until the sessions have all been told and nothing more comes.
-  defp told_ids(expected, told) do
-    receive do
-      {:sessions_revoked, [id]} -> told_ids(expected, [id | told])
-    after
-      if(Enum.all?(expected, &(&1 in told)), do: 100, else: 1_000) -> told
-    end
+  defp request_reset(creds) do
+    {:ok, strategy} = AshAuthentication.Info.strategy(User, :password)
+
+    :ok =
+      AshAuthentication.Strategy.action(strategy, :reset_request, %{"username" => creds.username})
+
+    assert_receive {:reset_token, _user_id, reset_token}
+    reset_token
   end
 
   defp log_out_everywhere(user) do

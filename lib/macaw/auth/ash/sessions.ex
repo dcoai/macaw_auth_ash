@@ -316,6 +316,15 @@ defmodule Macaw.Auth.Ash.Sessions do
   def complete_step(_id, _step, _opts), do: {:error, :invalid}
 
   @doc """
+  Whether a token row is, or was before its revocation, a Macaw session:
+  one that carries Macaw's metadata. A token AshAuthentication minted for
+  itself (a password-reset token, the sign-in token a reset or a password
+  sign-in signs) carries none.
+  """
+  @spec session?(map()) :: boolean()
+  def session?(row), do: meta(row) != nil
+
+  @doc """
   The user id a token's subject names (the primary key's value, as the
   subject carries it), or `:error` for another resource's subject.
   """

@@ -1,10 +1,10 @@
 # 04 — Announcing revocations {#ash-announce}
 
-`Macaw.Auth.revoke/2` tells a user's open LiveViews which of their sessions ended, and they disconnect at once ([macaw_auth 01 §6](https://github.com/dcoai/macaw_auth/blob/main/spec/01-contract.md#auth-revocation)). But an Ash host may revoke a token without it: AshAuthentication's sign-out revokes by token, an admin action may revoke by jti, log-out-everywhere revokes them all. Without what follows, those pages would learn only at their next re-check (every minute by default). **Every revocation, whoever makes it, reaches the user's open pages once.**
+`Macaw.Auth.revoke/2` tells a user's open LiveViews which of their sessions ended, and they disconnect at once ([macaw_auth 01 §6](https://github.com/dcoai/macaw_auth/blob/main/spec/01-contract.md#auth-revocation)). But an Ash host may revoke a token without it: AshAuthentication's sign-out revokes by token, an admin action may revoke by jti, log-out-everywhere revokes them all. Without what follows, those pages would learn only at their next re-check (every minute by default). **Every revocation of a session, whoever makes it, reaches the user's open pages once.**
 
 ## 1. The notifier {#ash-notifier}
 
-`Macaw.Auth.Ash.Notifier`, an Ash notifier on the token resource (required, [03 §2](03-token-resource.md#ash-token-verifier)). **Ash delivers its notifications after the transaction commits.** On every notification whose record is now a revocation (purpose `"revocation"`), it announces the token's jti to its user's open pages (§3), **except:**
+`Macaw.Auth.Ash.Notifier`, an Ash notifier on the token resource (required, [03 §2](03-token-resource.md#ash-token-verifier)). **Ash delivers its notifications after the transaction commits.** On every notification whose record is now a revocation (purpose `"revocation"`), it announces the token's jti to its user's open pages when the token was a session (§3), **except:**
 - **Macaw's own revocation** (`:macaw_auth_revoke`), which `Macaw.Auth.revoke/2` announces;
 - **`revoke_all_stored_for_subject`,** a bulk update that sends no notifications, which `Macaw.Auth.Ash.AnnounceRevocation` announces (§2);
 - **a revocation made with the `quiet/0` context:** `Macaw.Auth.Ash.Notifier.quiet/0` is `%{macaw_auth: %{quiet: true}}`, which `Macaw.Auth.Ash` sets on its revocation of the token AshAuthentication's sign-in signs, which was never anyone's session ([01 §2](01-backend.md#ash-authenticate)).
@@ -47,7 +47,13 @@ with apply_on_password_change?, resetting the password with a reset token (a non
 
 ## 3. The announcement {#ash-announce-call}
 
-`Macaw.Auth.Ash.Notifier.announce/2` (`resource`, `records`) groups token rows by subject, turns each subject into its user's id (`Macaw.Auth.Ash.Sessions.subject_user_id/2`; another resource's subjects are skipped), and calls **`Macaw.Auth.announce_revoked(user_id, jtis)`**: macaw_auth's public way to tell a user's open pages that sessions ended, over whichever channel macaw_auth is configured with (a `Registry`, or Phoenix.PubSub). `:ok`.
+`Macaw.Auth.Ash.Notifier.announce/2` (`resource`, `records`) keeps the token rows that were Macaw sessions, groups them by subject, turns each subject into its user's id (`Macaw.Auth.Ash.Sessions.subject_user_id/2`; another resource's subjects are skipped), and calls **`Macaw.Auth.announce_revoked(user_id, jtis)`**: macaw_auth's public way to tell a user's open pages that sessions ended, over whichever channel macaw_auth is configured with (a `Registry`, or Phoenix.PubSub). `:ok`.
+
+**It announces only sessions.** A row is a session when it carries Macaw's metadata in `extra_data` (`Macaw.Auth.Ash.Sessions.session?/1`, [02 §1](02-sessions.md#ash-sessions-token)), which a revocation leaves in place. A token AshAuthentication mints for itself carries none: a password-reset token, the sign-in token a reset signs, the one a password sign-in signs. Revoking one of these, alone or with the user's sessions in a bulk revocation, tells no page, so a jti a page hears is always a session's (macaw_auth_ash#21).
+
+```test:ash-notify-sessions-only
+log-out-everywhere of a user with two sessions and a pending password-reset token tells a subscriber the two session ids, one message each, and nothing else
+```
 
 **It announces only while `Macaw.Auth.Ash` is the configured backend:** under another backend these tokens are not Macaw sessions.
 

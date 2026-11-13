@@ -70,9 +70,13 @@ defmodule Macaw.Auth.Ash.Notifier do
   end
 
   @doc """
-  Tells the open pages of each revoked token's user: `records` are token
-  rows (`jti`, `subject`). Tokens of another resource's subjects are
-  skipped. A no-op unless `Macaw.Auth.Ash` is the configured backend.
+  Tells the open pages of each revoked session's user: `records` are token
+  rows (`jti`, `subject`, `extra_data`). Only rows that were Macaw sessions
+  (`Macaw.Auth.Ash.Sessions.session?/1`, Macaw's metadata in `extra_data`)
+  are told: a token AshAuthentication minted for itself, such as a
+  password-reset token, is no session, and its jti is no page's business.
+  Tokens of another resource's subjects are skipped. A no-op unless
+  `Macaw.Auth.Ash` is the configured backend.
   """
   @spec announce(module(), [map()]) :: :ok
   def announce(_resource, records) do
@@ -80,6 +84,7 @@ defmodule Macaw.Auth.Ash.Notifier do
       user_resource = Config.get().user_resource
 
       records
+      |> Enum.filter(&Macaw.Auth.Ash.Sessions.session?/1)
       |> Enum.group_by(& &1.subject, & &1.jti)
       |> Enum.each(fn {subject, ids} ->
         case Macaw.Auth.Ash.Sessions.subject_user_id(subject, user_resource) do
