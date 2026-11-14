@@ -53,7 +53,8 @@ defmodule Macaw.Auth.Ash do
 
   **The first strategy that knows the user decides.** A password
   strategy knows a user who has a row with a password hash; an LDAP
-  strategy, one its directory knows (`Macaw.Auth.Native.Source.Ldap.knows?/2`).
+  strategy, one its directory knows (`c:Macaw.Auth.Native.Source.knows?/2`,
+  as `Macaw.Auth.Native.Source.Ldap` answers it).
   A refusal by a strategy that knows the user is final: a wrong password
   never falls through to the next strategy, or one account's password
   could be tried against another's. One that doesn't passes the attempt

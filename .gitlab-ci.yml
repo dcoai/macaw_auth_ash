@@ -55,6 +55,17 @@ spelling:
   script:
     - elixir ci/spelling.exs
 
+# The Hex docs build without a warning (#23, as macaw#290): a reference ExDoc can't
+# resolve, such as a type a dependency defines only on some OTP releases, or a hidden
+# function, renders unlinked on hexdocs. ex_doc is a dev dependency, so the job builds in dev.
+docs:
+  extends: .elixir
+  stage: check
+  variables:
+    MIX_ENV: dev
+  script:
+    - mix docs --warnings-as-errors
+
 # Every spec link resolves (ci/spec_links.exs): links into another Macaw
 # repository's spec are checked by shape here, where no sibling checkout exists.
 # No locked package has a security advisory or is retired, outside the reasoned

@@ -240,13 +240,13 @@ defmodule Macaw.Auth.Ash.Strategy.Ldap do
   @doc """
   Checks a password against the directory and provisions the user:
   `{:ok, record}`, or `{:error, reason, knows?}`, where `knows?` says
-  whether the refusal is final (`Macaw.Auth.Native.Source.Ldap.knows?/2`;
+  whether the refusal is final (`c:Macaw.Auth.Native.Source.knows?/2`;
   a provisioning refusal always is). `reason` is the source's
   (`explain_refusal/1`), or `:username_taken` or
   `:disabled`: for logs, never for the visitor.
   """
   @spec sign_in(t(), String.t(), String.t(), keyword()) ::
-          {:ok, Ash.Resource.record()} | {:error, atom(), boolean()}
+          {:ok, Ash.Resource.Record.t()} | {:error, atom(), boolean()}
   def sign_in(%__MODULE__{} = strategy, username, password, _opts) do
     source = source!(strategy)
 
