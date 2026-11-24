@@ -4,7 +4,7 @@
 
 | File | Covers | Status |
 |---|---|---|
-| [00 — Overview](00-overview.md) | what `macaw_auth_ash` holds, its versions and dependencies, the second factor pending until AshAuthentication 5.0 | |
+| [00 — Overview](00-overview.md) | what `macaw_auth_ash` holds, its versions and dependencies, the second factor pending until AshAuthentication 5.0, errors as values (a raise only in a `!` twin, guarded in CI) | |
 | [01 — The backend](01-backend.md) | `Macaw.Auth.Ash` and `Macaw.Auth.Ash.Config`: every configuration key, sign-in through the resource's strategies, the sign-in throttle, the user's fields, the idle limit reported, the configuration checked at boot | implemented (v0.3.0) |
 | [02 — Sessions](02-sessions.md) | `Macaw.Auth.Ash.Sessions`: sessions as stored user JWTs, the `jti` as id, Macaw's metadata in `extra_data`, idle expiry and the `token_lifetime` rule, a deleted user's and a revoked session's refusals, revocation both ways | implemented (v0.2.0) |
 | [03 — The token resource](03-token-resource.md) | `Macaw.Auth.Ash.TokenResource`: its actions, the primary read, the notifier required (warned of at compile time, refused at boot) | implemented (v0.3.0) |

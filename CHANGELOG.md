@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The rule is in the spec** (#33, #12). spec/00 §5 says a failure is answered as a value, and a raise is allowed only in a `!` twin of a function with the same name. Nothing raises on input a viewer, a host's settings or a directory controls, and a host's own callback may raise uncaught. `ci/raises.exs` is the guard. Spec 01 §1 and 05 §1 link the rule where they name the twins.
 - **CI: a raise outside the `!` twins fails the pipeline** (#32, #12). `ci/raises.exs`, the family's copy, finds every `raise`, `throw` and `exit` in `lib/`. The new `raises` job fails on any raise outside `ci/raises_allowlist.exs`, and on a stale entry. The allowlist holds three entries, all `:bang`: `Macaw.Auth.Ash.Config.get!/0`, `Macaw.Auth.Ash.Config.parse!/1` and `Macaw.Auth.Ash.Strategy.Ldap.source!/1`.
 - **Breaking: errors are values** (#31, #12). A failure is answered, not raised, and a raise is only a `!` twin's:
   - **`Macaw.Auth.Ash.Config.get/0` and `Macaw.Auth.Ash.Config.parse/1` answer `{:ok, config}` or `{:error, message}`.** The message is the one they raised before, `"config :macaw_auth, Macaw.Auth.Ash: <fault>"`. **The `!` twins are `Macaw.Auth.Ash.Config.get!/0` (new) and `Macaw.Auth.Ash.Config.parse!/1`,** which raise that `ArgumentError`. **A host that called `get/0` for the struct calls `get!/0`.** `parse!/1` is unchanged.
