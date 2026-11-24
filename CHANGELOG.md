@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **CI: a raise outside the `!` twins fails the pipeline** (#32, #12). `ci/raises.exs`, the family's copy, finds every `raise`, `throw` and `exit` in `lib/`. The new `raises` job fails on any raise outside `ci/raises_allowlist.exs`, and on a stale entry. The allowlist holds three entries, all `:bang`: `Macaw.Auth.Ash.Config.get!/0`, `Macaw.Auth.Ash.Config.parse!/1` and `Macaw.Auth.Ash.Strategy.Ldap.source!/1`.
 - **Breaking: errors are values** (#31, #12). A failure is answered, not raised, and a raise is only a `!` twin's:
   - **`Macaw.Auth.Ash.Config.get/0` and `Macaw.Auth.Ash.Config.parse/1` answer `{:ok, config}` or `{:error, message}`.** The message is the one they raised before, `"config :macaw_auth, Macaw.Auth.Ash: <fault>"`. **The `!` twins are `Macaw.Auth.Ash.Config.get!/0` (new) and `Macaw.Auth.Ash.Config.parse!/1`,** which raise that `ArgumentError`. **A host that called `get/0` for the struct calls `get!/0`.** `parse!/1` is unchanged.
   - Settings that aren't a keyword list, and a user resource that isn't AshAuthentication's, are faults now, not crashes. So is a `domain` that isn't an Ash domain, `"domain: <v> is not an Ash domain"`, which used to raise inside Ash at the first sign-in.
