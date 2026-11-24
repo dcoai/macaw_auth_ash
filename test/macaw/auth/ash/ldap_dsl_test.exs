@@ -43,7 +43,8 @@ defmodule Macaw.Auth.Ash.Strategy.LdapDslTest do
   test "a source that is neither a map nor a keyword list is a fault, not a raise", %{nas: nas} do
     for {answer, fault} <- [
           {:not_a_map, "the source is neither a map nor a keyword list"},
-          {[1, 2], "the source is a list that isn't a keyword list"}
+          {[1, 2], "the source is a list that isn't a keyword list"},
+          {%{[1] => "x", host: "h"}, "the source's settings are named by atoms or strings"}
         ] do
       strategy = %{nas | source: {Function, :identity, [answer]}}
       assert Ldap.source(strategy) == {:error, "LDAP strategy nas: " <> fault}
@@ -57,6 +58,14 @@ defmodule Macaw.Auth.Ash.Strategy.LdapDslTest do
     keyword = %{nas | source: {Function, :identity, [Map.to_list(Directory.nas())]}}
     assert {:ok, %{name: "nas", host: host}} = Ldap.source(keyword)
     assert host == Directory.nas().host
+
+    # A nested setting's key is held to the same rule, from a map or a keyword list.
+    nested = Map.put(Directory.nas(), :groups, %{[%{}] => nil})
+
+    for source <- [nested, Map.to_list(nested)] do
+      assert Ldap.source(%{nas | source: {Function, :identity, [source]}}) ==
+               {:error, "LDAP strategy nas: the source's settings are named by atoms or strings"}
+    end
   end
 
   @tag verifies: "ash-ldap-dsl"

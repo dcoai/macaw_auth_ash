@@ -88,8 +88,8 @@ defmodule Macaw.Auth.Ash do
           {:ok, User.t()} | {:error, :invalid_credentials | :disabled | :throttled}
   def authenticate(credentials, opts \\ []) do
     config = Config.get!()
-    username = credentials[:username] |> text() |> String.trim()
-    password = text(credentials[:password])
+    username = credentials |> credential(:username) |> text() |> String.trim()
+    password = credentials |> credential(:password) |> text()
     key = throttle_key(username)
     ip = address(Keyword.get(opts, :remote_ip))
     now = clock(opts)
@@ -136,6 +136,11 @@ defmodule Macaw.Auth.Ash do
       end
     end
   end
+
+  # Credentials that aren't a map, a struct among them, hold no username or
+  # password: refused as empty ones are, never a crash.
+  defp credential(%{} = credentials, key), do: Map.get(credentials, key)
+  defp credential(_credentials, _key), do: nil
 
   defp text(value) when is_binary(value), do: value
   defp text(_), do: ""

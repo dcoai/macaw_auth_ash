@@ -74,3 +74,16 @@ through Macaw.Auth.Plug, a revoked session's request is sent to "/login" and los
 - **Nothing raises, throws or exits on input a viewer, a host's settings or a directory controls,** an implicit raise included (`Map.fetch!/2`, `hd/1`, a failed match, a `FunctionClauseError`). A fault of the strategy's own configuration met at a sign-in is loud, logged as an error, and still a value: `:misconfigured`, passed on to the next strategy. The user resource refusing a provisioned row is `:provision_failed`, final ([05 §3](05-ldap-strategy.md#ash-ldap-sign-in), [05 §4](05-ldap-strategy.md#ash-ldap-provision)).
 - **What a caller's code passes** (an option such as `:now`) may be refused by a raise: that is the caller's bug, surfaced where it is written. **A callback a host supplies** (a source function, a `roles_from` function) may raise: the library never catches it with `try`/`rescue`, so the host's fault surfaces as the host's. A database failure inside Ash is not input, and surfaces as Ash raises it.
 - **The guard:** `ci/raises.exs`, the Macaw family's copy (claude-tools' `macaw_ci`, vendored byte for byte), runs in CI. It fails on any `raise`, `reraise`, `throw` or `exit` in `lib/` outside `ci/raises_allowlist.exs`, and on an entry that matches no raise or whose class doesn't hold. The list holds exactly the `!` twins above (`:bang`), each with its reason. It defaults to nothing. An implicit raise can't be seen by reading the source: that is the properties' job.
+- **Readers of untrusted input are proven by properties,** over generated malformed input and about 40 seeds:
+
+```test:ash-untrusted-config
+over any term, and keyword lists and maps of the configuration's keys with junk values (with and without a good user_resource), Config.parse/1 answers {:ok, _} or {:error, message}
+```
+
+```test:ash-untrusted-source
+over maps of an LDAP source's keys with junk values, alone or over the test directory's map, and any term a source function answers, Strategy.Ldap.source/1 answers {:ok, _} or {:error, message}
+```
+
+```test:ash-untrusted-sign-in
+over any credentials (any term, maps of junk username and password) and any remote_ip, Macaw.Auth.Ash.authenticate/2 answers {:error, _}; over any username and password, valid text or not, Strategy.Ldap.sign_in/4 answers {:ok, _} or {:error, reason, knows?}
+```

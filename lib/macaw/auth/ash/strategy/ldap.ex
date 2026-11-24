@@ -320,15 +320,33 @@ defmodule Macaw.Auth.Ash.Strategy.Ldap do
     end
   end
 
-  defp settings(%{} = map) when not is_struct(map), do: {:ok, map}
+  # A setting is named by an atom or a string, a nested one (`groups`,
+  # `role_mapping`) too: any other key is refused here, since the native
+  # source's parser names a key in its fault's text (dco-tek/macaw/macaw_auth#111).
+  defp settings(%{} = map) when not is_struct(map) do
+    if text_keys?(map),
+      do: {:ok, map},
+      else: {:error, "the source's settings are named by atoms or strings"}
+  end
 
   defp settings(list) when is_list(list) do
     if Keyword.keyword?(list),
-      do: {:ok, Map.new(list)},
+      do: settings(Map.new(list)),
       else: {:error, "the source is a list that isn't a keyword list"}
   end
 
   defp settings(_other), do: {:error, "the source is neither a map nor a keyword list"}
+
+  defp text_keys?(%{} = map) when not is_struct(map),
+    do:
+      Enum.all?(map, fn {key, value} -> (is_atom(key) or is_binary(key)) and text_keys?(value) end)
+
+  # A list's pairs become a map's keys where the parser normalizes a nested
+  # setting, so a pair's first element is held to the same rule. An improper
+  # list's tail is a leaf.
+  defp text_keys?([head | tail]), do: text_keys?(head) and text_keys?(tail)
+  defp text_keys?({key, value}), do: (is_atom(key) or is_binary(key)) and text_keys?(value)
+  defp text_keys?(_leaf), do: true
 
   # Every way the user resource can refuse is `{:error, :provision_failed}`,
   # logged, never raised: the directory has said who the user is, and the
