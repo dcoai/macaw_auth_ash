@@ -81,7 +81,7 @@ defmodule Macaw.Auth.Ash.Notifier do
   @spec announce(module(), [map()]) :: :ok
   def announce(_resource, records) do
     if Application.get_env(:macaw_auth, :backend) == Macaw.Auth.Ash do
-      user_resource = Config.get().user_resource
+      user_resource = Config.get!().user_resource
 
       records
       |> Enum.filter(&Macaw.Auth.Ash.Sessions.session?/1)

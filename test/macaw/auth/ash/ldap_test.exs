@@ -133,17 +133,48 @@ defmodule Macaw.Auth.Ash.Strategy.LdapTest do
   # checked, as through AshAuthentication alone, still never reads the
   # absent field as unset.
   @tag verifies: "ash-ldap-absent-field"
-  test "a source or disabled field the record lacks raises, never reads as unset",
+  test "a source or disabled field the record lacks is a provisioning failure, never read as unset",
        %{strategy: strategy} do
     {:ok, _} = Auth.authenticate(%{username: "alice", password: "alice-password"})
 
-    assert_raise KeyError, ~r/:locked_at/, fn ->
-      Ldap.sign_in(%{strategy | disabled_field: :locked_at}, "alice", "alice-password", [])
-    end
+    for {option, field} <- [disabled_field: :locked_at, source_field: :owner] do
+      log =
+        capture_log(fn ->
+          assert Ldap.sign_in(Map.put(strategy, option, field), "alice", "alice-password", []) ==
+                   {:error, :provision_failed, true}
+        end)
 
-    assert_raise KeyError, ~r/:owner/, fn ->
-      Ldap.sign_in(%{strategy | source_field: :owner}, "alice", "alice-password", [])
+      assert log =~ "LDAP strategy nas: #{option} #{inspect(field)} is not a field of"
     end
+  end
+
+  # The user resource refusing the row, at the first sign-in (the create)
+  # and at a later one (the refresh): its provision and refresh actions
+  # accept no `disabled_at`, so a display name sent there is refused.
+  @tag verifies: "ash-ldap-provision-failed"
+  test "the user resource refusing the row is a provisioning failure, logged, and no row",
+       %{strategy: strategy} do
+    refusing = %{strategy | display_name_field: :disabled_at}
+
+    log =
+      capture_log(fn ->
+        assert Ldap.sign_in(refusing, "bob", "bob-password", []) ==
+                 {:error, :provision_failed, true}
+      end)
+
+    assert log =~ "LDAP strategy nas: creating the user failed: "
+    assert row("bob") == nil
+
+    {:ok, _} = Auth.authenticate(%{username: "alice", password: "alice-password"})
+
+    log =
+      capture_log(fn ->
+        assert Ldap.sign_in(refusing, "alice", "alice-password", []) ==
+                 {:error, :provision_failed, true}
+      end)
+
+    assert log =~ "LDAP strategy nas: refreshing the user failed: "
+    assert Ldap.explain_refusal(:provision_failed) =~ "the user resource refused the row"
   end
 
   @tag verifies: "ash-ldap-session"
@@ -270,10 +301,13 @@ defmodule Macaw.Auth.Ash.Strategy.LdapTest do
 
     assert row("carol") == nil and row("alice,cn=users") == nil
 
-    # The TLS rules: plaintext refused unless allowed.
-    assert_raise ArgumentError, ~r/allow_plaintext/, fn ->
-      Ldap.sign_in(%{strategy | source: %{Directory.nas() | starttls: false}}, "bob", "x", [])
-    end
+    # The TLS rules: plaintext refused unless allowed, a fault of the
+    # configuration, logged, and passed on.
+    plain = %{strategy | source: %{Directory.nas() | starttls: false}}
+
+    assert capture_log(fn ->
+             assert Ldap.sign_in(plain, "bob", "x", []) == {:error, :misconfigured, false}
+           end) =~ "allow_plaintext"
   end
 
   @tag verifies: "ash-ldap-actions"
@@ -368,6 +402,18 @@ defmodule Macaw.Auth.Ash.Strategy.LdapTest do
              "a user with that username belongs to another source"
 
     assert Ldap.explain_refusal(:disabled) == "the user is disabled"
+
+    # A faulty source is not final; the user resource refusing the row is.
+    capture_log(fn ->
+      faulty = %{strategy | source: Map.delete(Directory.nas(), :host)}
+      assert Ldap.sign_in(faulty, "bob", "bob-password", []) == {:error, :misconfigured, false}
+    end)
+
+    assert Ldap.explain_refusal(:misconfigured) ==
+             "the strategy's directory configuration is faulty (source/1 names the fault)"
+
+    assert Ldap.explain_refusal(:provision_failed) ==
+             "the directory accepted the user, but the user resource refused the row (logged)"
 
     assert Ldap.explain_refusal(:not_in_group) ==
              Macaw.Auth.Native.Source.Ldap.explain(:not_in_group)

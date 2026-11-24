@@ -8,21 +8,21 @@
 | `create_session/2`, `fetch_session/2`, `fetch_session_by_id/2`, `list_sessions/2`, `revoke_sessions/2`, `complete_step/3` | `Macaw.Auth.Ash.Sessions` ([02](02-sessions.md)) |
 | `session_idle_seconds/1` | `Macaw.Auth.Ash.session_idle_seconds/1`: `idle_days` × 86 400, the limit sessions expire by ([02 §3](02-sessions.md#ash-sessions-idle)) |
 | `verify_second_factor/3` | `{:error, :unsupported}` always ([00 §3](00-overview.md#ash-second-factor)) |
-| `check_config!/0` | `Macaw.Auth.Ash.check_config!/0`: `Macaw.Auth.Ash.Config.get/0`, the whole check, at boot (§1) |
+| `check_config!/0` | `Macaw.Auth.Ash.check_config!/0`: `Macaw.Auth.Ash.Config.get!/0`, the whole check, at boot (§1) |
 
 **Every read and write is made with `authorize?: false`:** this is the authentication layer itself, before there is an actor to authorize.
 
 ## 1. Configuration {#ash-config}
 
-`config :macaw_auth, Macaw.Auth.Ash, …`, read and checked by `Macaw.Auth.Ash.Config.get/0` (which is `Macaw.Auth.Ash.Config.parse!/1` of the application's setting) **on every call,** not cached: it is a handful of lookups, and a host or a test that changes it sees the change at once. **A fault raises `ArgumentError`,** `"config :macaw_auth, Macaw.Auth.Ash: <fault>"`: it is a deployment bug, not a refusal.
+`config :macaw_auth, Macaw.Auth.Ash, …`, read and checked by `Macaw.Auth.Ash.Config.get/0` (which is `Macaw.Auth.Ash.Config.parse/1` of the application's setting) **on every call,** not cached: it is a handful of lookups, and a host or a test that changes it sees the change at once. **A fault is a value:** `get/0` and `parse/1` answer `{:ok, config}`, or `{:error, message}` naming the first fault, `"config :macaw_auth, Macaw.Auth.Ash: <fault>"`. Settings that aren't a keyword list are a fault like any other, never a raise, and so is an Ash resource that isn't AshAuthentication's (it names no token resource and has no strategy). **`get!/0` and `parse!/1` are their twins:** each raises `ArgumentError` with that message exactly where its value twin answers it, for a host's boot, where a fault is a deployment bug, not a refusal. The library's own readers (sign-in, sessions, the notifier) call `get!/0`, on a configuration boot has checked.
 
-**It is checked at boot.** `Macaw.Auth.Ash.check_config!/0`, the contract's `check_config!/0` ([macaw_auth 01 §2.9](https://github.com/dcoai/macaw_auth/blob/main/spec/01-contract.md#auth-backend-check-config)), runs `get/0`, so every check below (the resources, the strategies and their LDAP fields, the notifier, `idle_days` and the token lifetime) is made, and returns `:ok`; macaw_auth's application calls it when it starts with `backend: Macaw.Auth.Ash`. So **a misconfigured host refuses to start, the `ArgumentError` naming the fault,** rather than starting and failing at its first sign-in; and the configuration is still read on every call after.
+**It is checked at boot.** `Macaw.Auth.Ash.check_config!/0`, the contract's `check_config!/0` ([macaw_auth 01 §2.9](https://github.com/dcoai/macaw_auth/blob/main/spec/01-contract.md#auth-backend-check-config)), runs `get!/0`, so every check below (the resources, the strategies and their LDAP fields, the notifier, `idle_days` and the token lifetime) is made, and returns `:ok`; macaw_auth's application calls it when it starts with `backend: Macaw.Auth.Ash`. So **a misconfigured host refuses to start, the `ArgumentError` naming the fault,** rather than starting and failing at its first sign-in; and the configuration is still read on every call after.
 
 | Key | What | Default | Checked |
 |---|---|---|---|
 | `user_resource` | the host's user resource | required | an Ash resource |
 | `token_resource` | the token resource | the user resource's (`authentication_tokens_token_resource`) | an Ash resource **with the `Macaw.Auth.Ash.TokenResource` extension and `Macaw.Auth.Ash.Notifier` among its notifiers** ([03](03-token-resource.md), [03 §2](03-token-resource.md#ash-token-verifier)) |
-| `domain` | the Ash domain the calls use | the user resource's | |
+| `domain` | the Ash domain the calls use | the user resource's | an Ash domain |
 | `strategies` | AshAuthentication strategy names on the user resource, tried in order (§2) | `[:password]` | a non-empty list; each a password strategy or a `Macaw.Auth.Ash.Strategy.Ldap` |
 | `strategy` | one strategy name, in place of `strategies` | | not both |
 | `roles_from` | an attribute holding a list of strings, or `{module, function}` called with the user record | `:roles` | an attribute of the user resource, or `function/1` exported |
@@ -36,7 +36,7 @@ And the user resource needs **a single-attribute primary key:** sessions name th
 
 **The token lifetime outlasts the idle period.** The user JWT's expiry is a session's absolute limit ([02 §3](02-sessions.md#ash-sessions-idle)), so a `token_lifetime` shorter than `idle_days` would end sessions before they are idle. `parse!/1` reads the user resource's lifetime (`AshAuthentication.Info.authentication_tokens_token_lifetime/1`, `{amount, :days | :hours | :minutes | :seconds}` once AshAuthentication's transformer has made a bare integer hours) and refuses one shorter than `idle_days` × 86 400 seconds, naming both values; equal is accepted.
 
-The faults read: `"unknown keys [:color_scheme]"`, `"user_resource is required"`, `"user_resource: <m> is not an Ash resource"`, `"token_resource is required (<user> names none)"`, `"token_resource <m> needs the Macaw.Auth.Ash.TokenResource extension"`, `"token_resource <m> needs Macaw.Auth.Ash.Notifier among its notifiers"`, `"set one of strategy (a name) or strategies (a non-empty list)"`, `"strategy :nope is not on <user>"`, `"strategy :x is a <struct>"` (a strategy of another kind), `"user_resource needs a single-attribute primary key, not [...]"`, `"<key>: :nope is not an attribute of <user>"`, `"strategy :corp's disabled_field: :locked_at is not an attribute of <user>"` (any of an LDAP strategy's field options), `"roles_from: M.f/1 is not defined"`, `"roles_from: <v> is neither an attribute nor {module, function}"`, `"idle_days: 0 is not an integer from 1 to 3650"`, and `"idle_days: 31 is longer than <user>'s token_lifetime {30, :days}: sessions would end at the token's expiry before they are idle; set token_lifetime to at least 31 days, or idle_days to at most 30"` (the last clause left out when the lifetime is under a day).
+The faults read: `"the settings are not a keyword list"`, `"unknown keys [:color_scheme]"`, `"user_resource is required"`, `"user_resource: <m> is not an Ash resource"`, `"token_resource is required (<user> names none)"`, `"token_resource <m> needs the Macaw.Auth.Ash.TokenResource extension"`, `"token_resource <m> needs Macaw.Auth.Ash.Notifier among its notifiers"`, `"domain is required (<user> names none)"`, `"domain: <v> is not an Ash domain"`, `"set one of strategy (a name) or strategies (a non-empty list)"`, `"strategy :nope is not on <user>"`, `"strategy :x is a <struct>"` (a strategy of another kind), `"user_resource needs a single-attribute primary key, not [...]"`, `"<key>: :nope is not an attribute of <user>"`, `"strategy :corp's disabled_field: :locked_at is not an attribute of <user>"` (any of an LDAP strategy's field options), `"roles_from: M.f/1 is not defined"`, `"roles_from: <v> is neither an attribute nor {module, function}"`, `"idle_days: 0 is not an integer from 1 to 3650"`, and `"idle_days: 31 is longer than <user>'s token_lifetime {30, :days}: sessions would end at the token's expiry before they are idle; set token_lifetime to at least 31 days, or idle_days to at most 30"` (the last clause left out when the lifetime is under a day).
 
 ```test:ash-check-config-boot
 with backend: Macaw.Auth.Ash and idle_days 0, :macaw_auth refuses to start, the ArgumentError "config :macaw_auth, Macaw.Auth.Ash: idle_days: 0 is not an integer from 1 to 3650"; with the test app's configuration, Macaw.Auth.Ash.check_config!/0 is :ok and :macaw_auth starts
@@ -44,6 +44,10 @@ with backend: Macaw.Auth.Ash and idle_days 0, :macaw_auth refuses to start, the 
 
 ```test:ash-config-faults
 parse!/1 with strategies: [:nope], an unknown key :color_scheme, disabled_field: :nope and idle_days: 0 each raises ArgumentError naming the fault
+```
+
+```test:ash-config-values
+parse/1 answers {:ok, config} for the test app's settings and {:error, message} for each fault, the message parse!/1 raises; settings that aren't a keyword list (a map, an atom, [1]) are {:error, "config :macaw_auth, Macaw.Auth.Ash: the settings are not a keyword list"}; get/0 is {:ok, config} for the application's setting and {:error, message} after a faulty one, where get!/0 raises ArgumentError with that message
 ```
 
 ```test:ash-config-idle-bounds
@@ -60,7 +64,7 @@ parse!(user_resource: User) takes the token resource and domain from the user re
 
 ## 2. Signing in {#ash-authenticate}
 
-`Macaw.Auth.Ash.authenticate/2` checks `%{username: _, password: _}` against the configured strategies, in order: `{:ok, %Macaw.Auth.User{}}`, or `{:error, :invalid_credentials | :disabled | :throttled}`. Options: `:remote_ip` (a string or an address tuple, formatted as a string; the client's, which `Macaw.Auth.Plug` passes) and `:now` (a `DateTime`, the throttle's clock; default the system clock).
+`Macaw.Auth.Ash.authenticate/2` checks `%{username: _, password: _}` against the configured strategies, in order: `{:ok, %Macaw.Auth.User{}}`, or `{:error, :invalid_credentials | :disabled | :throttled}`. Options: `:remote_ip` (a string or an address tuple, formatted as a string; the client's, which `Macaw.Auth.Plug` passes; anything else, a malformed tuple included, is no address, never a crash) and `:now` (a `DateTime`, the throttle's clock; default the system clock).
 - **The throttle is checked first** (§2.1): while it blocks, nothing below runs.
 - **The username is trimmed;** the password is passed as given (AshAuthentication's own arguments are Ash strings, which it trims at registration and sign-in alike, so a password with surrounding spaces still matches).
 - **An empty username or password** (or a missing or non-string one) never reaches a strategy: a hash's time is spent against nothing (the first password strategy's `hash_provider.simulate/0`, when there is one) and the refusal is `:invalid_credentials`.
@@ -124,6 +128,10 @@ five failures at the username upper-cased with surrounding spaces throttle the u
 
 ```test:ash-throttle-no-address
 five failures at five usernames with no :remote_ip: a sixth user signs in
+```
+
+```test:ash-bad-address
+a :remote_ip that isn't an address ({999, 1, 1, 1}, an integer, a list) signs the user in as no address does, and five failures under it at five usernames don't throttle a sixth
 ```
 
 ```test:ash-throttle-success-resets-user

@@ -3,12 +3,13 @@ defmodule Macaw.Auth.Ash.Strategy.LdapDslTest do
   The LDAP strategy as declared, without a directory: its DSL, its
   defaults, the fields it checks (warned at compile time, refused by
   `Macaw.Auth.Ash.Config` at load), and its source, read and parsed at each
-  sign-in (a fault raises before anything connects).
+  sign-in (a fault is a value, before anything connects).
   """
 
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureIO
+  import ExUnit.CaptureLog
 
   alias Macaw.Auth.Ash.Config
   alias Macaw.Auth.Ash.Strategy.Ldap
@@ -23,9 +24,39 @@ defmodule Macaw.Auth.Ash.Strategy.LdapDslTest do
   test "a source with starttls off and no allow_plaintext is refused at sign-in", %{nas: nas} do
     plain = %{nas | source: %{Directory.nas() | starttls: false}}
 
-    assert_raise ArgumentError, ~r/allow_plaintext/, fn ->
-      Ldap.sign_in(plain, "bob", "bob-password", [])
+    log =
+      capture_log(fn ->
+        assert Ldap.sign_in(plain, "bob", "bob-password", []) ==
+                 {:error, :misconfigured, false}
+      end)
+
+    assert log =~ "allow_plaintext"
+    assert {:error, "LDAP strategy nas: " <> fault = message} = Ldap.source(plain)
+    assert fault =~ "allow_plaintext"
+    assert_raise ArgumentError, message, fn -> Ldap.source!(plain) end
+    assert Ldap.explain_refusal(:misconfigured) =~ "configuration is faulty"
+  end
+
+  # A source function is the host's: what it answers is checked, never
+  # trusted to be a map (Function.identity/1 stands in for one).
+  @tag verifies: "ash-ldap-source-shape"
+  test "a source that is neither a map nor a keyword list is a fault, not a raise", %{nas: nas} do
+    for {answer, fault} <- [
+          {:not_a_map, "the source is neither a map nor a keyword list"},
+          {[1, 2], "the source is a list that isn't a keyword list"}
+        ] do
+      strategy = %{nas | source: {Function, :identity, [answer]}}
+      assert Ldap.source(strategy) == {:error, "LDAP strategy nas: " <> fault}
+
+      assert capture_log(fn ->
+               assert Ldap.sign_in(strategy, "bob", "bob-password", []) ==
+                        {:error, :misconfigured, false}
+             end) =~ fault
     end
+
+    keyword = %{nas | source: {Function, :identity, [Map.to_list(Directory.nas())]}}
+    assert {:ok, %{name: "nas", host: host}} = Ldap.source(keyword)
+    assert host == Directory.nas().host
   end
 
   @tag verifies: "ash-ldap-dsl"
@@ -70,9 +101,15 @@ defmodule Macaw.Auth.Ash.Strategy.LdapDslTest do
     assert %{name: "corp"} =
              Ldap.source!(%{nas | source: Map.put(Directory.nas(), :name, "corp")})
 
-    assert_raise ArgumentError, ~r/^LDAP strategy nas: /, fn ->
-      Ldap.source!(%{nas | source: Map.delete(Directory.nas(), :host)})
-    end
+    # Config accepts the strategy whose fields are all attributes (§1).
+    assert {:ok, %Config{}} = Config.parse(user_resource: User, strategies: [:password, :nas])
+
+    # source/1 is the value form; source!/1 raises exactly where it errs.
+    assert {:ok, parsed} = Ldap.source(nas)
+    assert Ldap.source!(nas) == parsed
+    hostless = %{nas | source: Map.delete(Directory.nas(), :host)}
+    assert {:error, "LDAP strategy nas: " <> _ = message} = Ldap.source(hostless)
+    assert_raise ArgumentError, message, fn -> Ldap.source!(hostless) end
   end
 
   # A strategy's field that isn't an attribute: the verifier's DSL error is

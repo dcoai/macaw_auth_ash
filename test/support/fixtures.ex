@@ -79,7 +79,7 @@ defmodule Macaw.Auth.Ash.Test.Fixtures do
   end
 
   @impl true
-  def idle_seconds, do: Macaw.Auth.Ash.Config.get().idle_days * 86_400
+  def idle_seconds, do: Macaw.Auth.Ash.Config.get!().idle_days * 86_400
 
   @impl true
   def stored_session_values do

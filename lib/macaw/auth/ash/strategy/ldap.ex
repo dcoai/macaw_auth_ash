@@ -30,14 +30,16 @@ defmodule Macaw.Auth.Ash.Strategy.Ldap do
   called at each sign-in. Prefer the function: a map in the resource is
   fixed when it compiles, and a host's directory and its service password
   belong to the runtime (`bind_password: {:env, "VAR"}` is resolved at
-  sign-in either way). A configuration fault raises at sign-in, naming the
-  key: it is a deployment bug, not a refusal.
+  sign-in either way). A configuration fault is a deployment bug, not the
+  visitor's: `sign_in/4` logs it, naming the key, and answers
+  `{:error, :misconfigured, false}`, so the next strategy is still tried.
+  `source/1` answers it as `{:error, message}`, and `source!/1` raises it.
 
   **Each field option must name an attribute of the resource.** One that
   doesn't is warned of at compile time (the verifier's error, which Spark
   reports as a compile warning), refused by `Macaw.Auth.Ash.Config` when
   it loads, and never read as unset at sign-in: a source or disabled field
-  the record lacks raises `KeyError`.
+  the record lacks is `{:error, :provision_failed, true}`, logged.
 
   **The DSL entity builds** (unless the resource defines them already):
 
@@ -66,6 +68,7 @@ defmodule Macaw.Auth.Ash.Strategy.Ldap do
   """
 
   require Ash.Query
+  require Logger
   import Ash.Expr, only: [ref: 1]
 
   alias AshAuthentication.Strategy.Custom.Helpers
@@ -242,23 +245,33 @@ defmodule Macaw.Auth.Ash.Strategy.Ldap do
   `{:ok, record}`, or `{:error, reason, knows?}`, where `knows?` says
   whether the refusal is final (`c:Macaw.Auth.Native.Source.knows?/2`;
   a provisioning refusal always is). `reason` is the source's
-  (`explain_refusal/1`), or `:username_taken` or
-  `:disabled`: for logs, never for the visitor.
+  (`explain_refusal/1`), or `:username_taken`, `:disabled` or
+  `:provision_failed` (the user resource refused the row, logged): for
+  logs, never for the visitor. A faulty source configuration is
+  `{:error, :misconfigured, false}`, logged. It never raises.
   """
   @spec sign_in(t(), String.t(), String.t(), keyword()) ::
           {:ok, Ash.Resource.Record.t()} | {:error, atom(), boolean()}
   def sign_in(%__MODULE__{} = strategy, username, password, _opts) do
-    source = source!(strategy)
+    case source(strategy) do
+      {:ok, source} ->
+        case Source.authenticate(source, username, password, []) do
+          {:ok, attrs} ->
+            case provision(strategy, source.name, attrs, true) do
+              {:ok, record} -> {:ok, record}
+              {:error, reason} -> {:error, reason, true}
+            end
 
-    case Source.authenticate(source, username, password, []) do
-      {:ok, attrs} ->
-        case provision(strategy, source.name, attrs, true) do
-          {:ok, record} -> {:ok, record}
-          {:error, reason} -> {:error, reason, true}
+          {:error, reason} ->
+            {:error, reason, Source.knows?(source, reason)}
         end
 
-      {:error, reason} ->
-        {:error, reason, Source.knows?(source, reason)}
+      # A deployment fault, not the visitor's: logged with its message, and
+      # passed on, as an unreachable directory is, so the next strategy
+      # (a local administrator's password) still signs in.
+      {:error, message} ->
+        Logger.error(message)
+        {:error, :misconfigured, false}
     end
   end
 
@@ -266,37 +279,77 @@ defmodule Macaw.Auth.Ash.Strategy.Ldap do
   @spec explain_refusal(atom()) :: String.t()
   def explain_refusal(:username_taken), do: "a user with that username belongs to another source"
   def explain_refusal(:disabled), do: "the user is disabled"
+
+  def explain_refusal(:misconfigured),
+    do: "the strategy's directory configuration is faulty (source/1 names the fault)"
+
+  def explain_refusal(:provision_failed),
+    do: "the directory accepted the user, but the user resource refused the row (logged)"
+
   def explain_refusal(reason), do: Source.explain(reason)
 
-  @doc "The directory's configuration, parsed: raises `ArgumentError` naming a fault."
-  @spec source!(t()) :: Source.t()
-  def source!(%__MODULE__{source: source} = strategy) do
+  @doc """
+  The directory's configuration, parsed: `{:ok, source}`, or
+  `{:error, message}`, `"LDAP strategy <name>: <fault>"`. The source is
+  the map, or what its function answers, which must be a map or a keyword
+  list; a function that raises is the host's, and is not caught.
+  """
+  @spec source(t()) :: {:ok, Source.t()} | {:error, String.t()}
+  def source(%__MODULE__{source: source} = strategy) do
     config =
       case source do
         {m, f, a} -> apply(m, f, a)
         map -> map
       end
-      |> Map.new()
-      |> Map.put(:type, :ldap)
-      |> Map.put_new(:name, to_string(strategy.name))
 
-    case Source.parse(config, []) do
-      {:ok, parsed} -> parsed
-      {:error, message} -> raise ArgumentError, "LDAP strategy #{strategy.name}: #{message}"
+    with {:ok, config} <- settings(config),
+         config = config |> Map.put(:type, :ldap) |> Map.put_new(:name, to_string(strategy.name)),
+         {:ok, parsed} <- Source.parse(config, []) do
+      {:ok, parsed}
+    else
+      {:error, message} -> {:error, "LDAP strategy #{strategy.name}: #{message}"}
     end
   end
 
+  @doc "`source/1`'s source; raises `ArgumentError` with its message where it errs."
+  @spec source!(t()) :: Source.t()
+  def source!(%__MODULE__{} = strategy) do
+    case source(strategy) do
+      {:ok, parsed} -> parsed
+      {:error, message} -> raise ArgumentError, message
+    end
+  end
+
+  defp settings(%{} = map) when not is_struct(map), do: {:ok, map}
+
+  defp settings(list) when is_list(list) do
+    if Keyword.keyword?(list),
+      do: {:ok, Map.new(list)},
+      else: {:error, "the source is a list that isn't a keyword list"}
+  end
+
+  defp settings(_other), do: {:error, "the source is neither a map nor a keyword list"}
+
+  # Every way the user resource can refuse is `{:error, :provision_failed}`,
+  # logged, never raised: the directory has said who the user is, and the
+  # row is the host's resource to fix.
   defp provision(strategy, name, attrs, retry) do
     case by_identity(strategy, attrs.username) do
-      nil ->
+      {:ok, nil} ->
         create(strategy, name, attrs, retry)
 
-      record ->
-        cond do
-          Map.fetch!(record, strategy.source_field) != name -> {:error, :username_taken}
-          disabled?(strategy, record) -> {:error, :disabled}
-          true -> refresh(strategy, record, attrs)
+      {:ok, record} ->
+        with {:ok, source} <- field(strategy, record, :source_field),
+             {:ok, disabled?} <- disabled?(strategy, record) do
+          cond do
+            source != name -> {:error, :username_taken}
+            disabled? -> {:error, :disabled}
+            true -> refresh(strategy, record, attrs)
+          end
         end
+
+      {:error, error} ->
+        failed(strategy, "reading the user", error)
     end
   end
 
@@ -305,7 +358,7 @@ defmodule Macaw.Auth.Ash.Strategy.Ldap do
 
     strategy.resource
     |> Ash.Query.filter(^ref(identity) == ^username)
-    |> Ash.read_one!(ash(strategy))
+    |> Ash.read_one(ash(strategy))
   end
 
   defp create(strategy, name, attrs, retry) do
@@ -325,21 +378,31 @@ defmodule Macaw.Auth.Ash.Strategy.Ldap do
         {:ok, record}
 
       # Two first sign-ins at once: the other made the row, so use it.
-      # Anything else is a bug in the resource, raised.
+      # Anything else is a fault in the resource, logged.
       {:error, error} ->
-        if retry and by_identity(strategy, attrs.username),
-          do: provision(strategy, name, attrs, false),
-          else: raise(error)
+        case retry and by_identity(strategy, attrs.username) do
+          {:ok, %_{}} -> provision(strategy, name, attrs, false)
+          _ -> failed(strategy, "creating the user", error)
+        end
     end
   end
 
   defp refresh(strategy, record, attrs) do
     params = display_name(%{strategy.roles_field => attrs.roles}, strategy, attrs)
 
-    {:ok,
-     record
-     |> Ash.Changeset.for_update(strategy.refresh_action_name, params, ash(strategy))
-     |> Ash.update!()}
+    record
+    |> Ash.Changeset.for_update(strategy.refresh_action_name, params, ash(strategy))
+    |> Ash.update()
+    |> case do
+      {:ok, record} -> {:ok, record}
+      {:error, error} -> failed(strategy, "refreshing the user", error)
+    end
+  end
+
+  defp failed(strategy, doing, error) do
+    Logger.error("LDAP strategy #{strategy.name}: #{doing} failed: " <> Exception.message(error))
+
+    {:error, :provision_failed}
   end
 
   defp display_name(params, %{display_name_field: nil}, _attrs), do: params
@@ -347,11 +410,32 @@ defmodule Macaw.Auth.Ash.Strategy.Ldap do
   defp display_name(params, %{display_name_field: field}, attrs),
     do: Map.put(params, field, attrs[:display_name])
 
-  defp disabled?(%{disabled_field: nil}, _record), do: false
-  # A field the record lacks raises, never reads as unset (a strategy
-  # nothing checked: Config refuses one it loads).
-  defp disabled?(%{disabled_field: field}, record),
-    do: Map.fetch!(record, field) not in [nil, false]
+  defp disabled?(%{disabled_field: nil}, _record), do: {:ok, false}
+
+  defp disabled?(strategy, record) do
+    with {:ok, value} <- field(strategy, record, :disabled_field),
+         do: {:ok, value not in [nil, false]}
+  end
+
+  # A field the record lacks is a fault, never read as unset, so a missing
+  # disabled field never lets a disabled user in (a strategy nothing
+  # checked: Config refuses one it loads).
+  defp field(strategy, record, option) do
+    name = Map.get(strategy, option)
+
+    case Map.fetch(record, name) do
+      {:ok, value} ->
+        {:ok, value}
+
+      :error ->
+        Logger.error(
+          "LDAP strategy #{strategy.name}: #{option} #{inspect(name)} is not a field of " <>
+            inspect(record.__struct__)
+        )
+
+        {:error, :provision_failed}
+    end
+  end
 
   defp ash(strategy),
     do: [domain: AshAuthentication.Info.domain!(strategy.resource), authorize?: false]

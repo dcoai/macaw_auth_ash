@@ -214,6 +214,26 @@ defmodule Macaw.Auth.Ash.BackendTest do
       assert {:ok, _} = Auth.authenticate(creds, now: @t0)
     end
 
+    # The plug passes the client's tuple; anything else is no address, so a
+    # caller's malformed one never crashes the sign-in (#31).
+    @tag verifies: "ash-bad-address"
+    test "an address that isn't one is no address, never a crash" do
+      {_user, creds} = Fixtures.user!(%{})
+
+      for bad <- [{999, 1, 1, 1}, 42, [1, 2]] do
+        assert {:ok, _} = Auth.authenticate(creds, remote_ip: bad, now: @t0)
+      end
+
+      for n <- 1..5 do
+        Auth.authenticate(%{username: "nobody#{n}", password: "x"},
+          remote_ip: {999, 1, 1, 1},
+          now: @t0
+        )
+      end
+
+      assert {:ok, _} = Auth.authenticate(creds, remote_ip: {999, 1, 1, 1}, now: @t0)
+    end
+
     @tag verifies: "ash-throttle-success-resets-user"
     test "a success resets the username's count, not the address's" do
       {_user, kim} = Fixtures.user!(%{})
@@ -589,6 +609,8 @@ defmodule Macaw.Auth.Ash.BackendTest do
       {:ok, disabled_token, disabled} = Auth.create_session(user)
       {:ok, kept_token, kept} = Auth.create_session(user)
       :ok = Auth.subscribe(user.id)
+      # The idle limit the backend reports is the one the expiry below uses.
+      assert Macaw.Auth.Ash.session_idle_seconds([]) == 14 * 86_400
 
       # Not touched by default: two hours on, a look-up without :touch leaves
       # the last use as it was.
@@ -756,7 +778,7 @@ defmodule Macaw.Auth.Ash.BackendTest do
 
       assert {mapped.id, mapped.username} == {record.id, record.username}
 
-      full = Config.get()
+      full = Config.get!()
 
       assert %{display_name: "Ada", source: "nas"} =
                Macaw.Auth.Ash.to_user(%{record | source: "nas"}, full)
@@ -891,16 +913,20 @@ defmodule Macaw.Auth.Ash.BackendTest do
     # The section's own text: read on every call, the faults' prefix, and
     # the checks the hints above don't name.
     @tag verifies: "ash-config"
-    test "read and checked on every call; every fault an ArgumentError naming it" do
-      assert Config.get().idle_days == 14
+    test "read and checked on every call; every fault a value naming it, raised by the twins" do
+      assert {:ok, %Config{idle_days: 14}} = Config.get()
       configure(idle_days: 3)
-      assert Config.get().idle_days == 3
+      assert {:ok, %Config{idle_days: 3}} = Config.get()
+      # The boot check is the same read, through the twin.
+      assert Macaw.Auth.Ash.check_config!() == :ok
 
       faults = [
         {[token_resource: Token], "user_resource is required"},
         {[user_resource: String], "user_resource: String is not an Ash resource"},
         {[user_resource: User, token_resource: User],
          "token_resource Macaw.Auth.Ash.Test.User needs the Macaw.Auth.Ash.TokenResource extension"},
+        {[user_resource: User, domain: String], "domain: String is not an Ash domain"},
+        {[user_resource: User, domain: "accounts"], ~s(domain: "accounts" is not an Ash domain)},
         {[user_resource: User, strategies: []],
          "set one of strategy (a name) or strategies (a non-empty list)"},
         {[user_resource: User, strategy: :password, strategies: [:password]],
@@ -918,9 +944,9 @@ defmodule Macaw.Auth.Ash.BackendTest do
       ]
 
       for {settings, fault} <- faults do
-        assert_raise ArgumentError, "config :macaw_auth, Macaw.Auth.Ash: " <> fault, fn ->
-          Config.parse!(settings)
-        end
+        message = "config :macaw_auth, Macaw.Auth.Ash: " <> fault
+        assert Config.parse(settings) == {:error, message}
+        assert_raise ArgumentError, message, fn -> Config.parse!(settings) end
       end
 
       # One strategy by name, an attribute or a function for roles, and the
@@ -939,6 +965,35 @@ defmodule Macaw.Auth.Ash.BackendTest do
       assert config.roles_from == {__MODULE__, :shouted}
       assert {config.display_name_field, config.source_field} == {:display_name, :source}
       assert {config.primary_key, config.idle_days} == {:id, 14}
+    end
+
+    # The value forms and their twins (01 §1): what isn't a keyword list is
+    # a fault like any other, and get!/0 raises exactly where get/0 errs.
+    @tag verifies: "ash-config-values"
+    test "parse/1 and get/0 answer values; parse!/1 and get!/0 raise where they err" do
+      prefix = "config :macaw_auth, Macaw.Auth.Ash: "
+      assert {:ok, %Config{user_resource: User}} = Config.parse(user_resource: User)
+
+      for settings <- [%{user_resource: User}, :settings, [1], "user_resource", nil] do
+        assert Config.parse(settings) == {:error, prefix <> "the settings are not a keyword list"}
+      end
+
+      # An Ash resource that isn't AshAuthentication's names no token
+      # resource and has no strategy, rather than crashing the read.
+      assert Config.parse(user_resource: Token) ==
+               {:error,
+                prefix <> "token_resource is required (Macaw.Auth.Ash.Test.Token names none)"}
+
+      assert Config.parse(user_resource: Token, token_resource: Token) ==
+               {:error, prefix <> "strategy :password is not on Macaw.Auth.Ash.Test.Token"}
+
+      assert {:ok, config} = Config.get()
+      assert Config.get!() == config
+
+      configure(idle_days: 0)
+      message = prefix <> "idle_days: 0 is not an integer from 1 to 3650"
+      assert Config.get() == {:error, message}
+      assert_raise ArgumentError, message, fn -> Config.get!() end
     end
   end
 end

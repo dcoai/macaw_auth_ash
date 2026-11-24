@@ -38,10 +38,10 @@ end
 
 The strategy is the struct `%Macaw.Auth.Ash.Strategy.Ldap{}` with these fields, plus the `resource` and `strategy_module` AshAuthentication fills. **Every named field must be an attribute of the resource.** A field that isn't one is:
 - **warned of at compile time:** the strategy's verifier reports a DSL error at `[:authentication, :strategies, <name>, <option>]`, `"<field> is not an attribute of this resource"`. Spark reports a verifier's error as a compile warning, so the resource still compiles unless the build treats warnings as errors. The identity, roles, source and display name fields fail to compile outright when the strategy builds its provision and refresh actions (§2): Ash's own accept check refuses them first, with a DSL error at `[:actions, <action>, :accept]`, `"Cannot accept [<field>], because they are not attributes."`. A resource that defines those actions itself leaves them to the warning;
-- **refused at boot,** whatever the build flags were: `Macaw.Auth.Ash.Config` ([01 §1](01-backend.md#ash-config)) checks **every LDAP strategy on the user resource, whether or not `strategies` names it** (AshAuthentication's plug signs in through it either way), and raises `ArgumentError`, `"config :macaw_auth, Macaw.Auth.Ash: strategy :<name>'s <option>: <field> is not an attribute of <resource>"`, when it loads, which it first does at boot, through macaw_auth's application calling the backend's `check_config!/0`; so a host configured with such a resource refuses to start. The backend loads its configuration on every call after, so no sign-in or session lookup runs under such a resource;
-- **never read as unset at sign-in,** where nothing checked the strategy (a sign-in through AshAuthentication alone): provisioning raises on a field the record lacks (§4).
+- **refused at boot,** whatever the build flags were: `Macaw.Auth.Ash.Config` ([01 §1](01-backend.md#ash-config)) checks **every LDAP strategy on the user resource, whether or not `strategies` names it** (AshAuthentication's plug signs in through it either way), and refuses it, `"config :macaw_auth, Macaw.Auth.Ash: strategy :<name>'s <option>: <field> is not an attribute of <resource>"` (a value from `parse/1`, an `ArgumentError` from `parse!/1` and `get!/0`), when it loads, which it first does at boot, through macaw_auth's application calling the backend's `check_config!/0`; so a host configured with such a resource refuses to start. The backend loads its configuration on every call after, so no sign-in or session lookup runs under such a resource;
+- **never read as unset at sign-in,** where nothing checked the strategy (a sign-in through AshAuthentication alone): provisioning refuses a field the record lacks, `:provision_failed` (§4).
 
-**The source is read at each sign-in** (`Macaw.Auth.Ash.Strategy.Ldap.source!/1`): the map, or the function's result, with `type: :ldap` and `name` defaulting to the strategy's name, parsed as a native source. **Prefer the function:** a map in the resource is fixed when it compiles, and a host's directory and its service password belong to the runtime (`bind_password: {:env, "VAR"}` is resolved at sign-in either way). **A configuration fault raises `ArgumentError` at sign-in,** `"LDAP strategy <name>: <fault>"`: a deployment bug, not a refusal.
+**The source is read at each sign-in** (`Macaw.Auth.Ash.Strategy.Ldap.source/1`): the map, or the function's result, a map or a keyword list, with `type: :ldap` and `name` defaulting to the strategy's name, parsed as a native source: `{:ok, source}`, or `{:error, message}`, `"LDAP strategy <name>: <fault>"`. A function's result that is neither is a fault too, and a function that raises is the host's, never caught. `source!/1` is its twin, raising `ArgumentError` with that message. **Prefer the function:** a map in the resource is fixed when it compiles, and a host's directory and its service password belong to the runtime (`bind_password: {:env, "VAR"}` is resolved at sign-in either way). **A configuration fault at sign-in is a deployment bug, not the visitor's:** `sign_in/4` logs its message at error level and answers `{:error, :misconfigured, false}`, so `Macaw.Auth.Ash`'s chain passes it on, as it does an unreachable directory, and a local account still signs in. It never raises.
 
 ```test:ash-ldap-fields
 a strategy :corp whose disabled_field :locked_at isn't an attribute compiles with the verifier's warning at [:authentication, :strategies, :corp, :disabled_field], ":locked_at is not an attribute of this resource"; Config.parse! raises ArgumentError "strategy :corp's disabled_field: :locked_at is not an attribute of <resource>", with strategies naming :corp and with the default [:password] alike
@@ -56,7 +56,11 @@ with the resource defining its provision and refresh actions, an identity, roles
 ```
 
 ```test:ash-ldap-plaintext
-a strategy whose source has starttls: false and no allow_plaintext raises ArgumentError matching "allow_plaintext" at sign_in/4
+a strategy whose source has starttls: false and no allow_plaintext is {:error, :misconfigured, false} at sign_in/4, with an error logged matching "allow_plaintext"; source/1 is {:error, message} matching "LDAP strategy nas: " and "allow_plaintext", and source!/1 raises ArgumentError with that message
+```
+
+```test:ash-ldap-source-shape
+a source function answering something neither a map nor a keyword list (an atom, a list of integers) is {:error, "LDAP strategy nas: the source is neither a map nor a keyword list"} (or "… a list that isn't a keyword list") from source/1, and sign_in/4 is {:error, :misconfigured, false}; a keyword list is read as the map
 ```
 
 ## 2. The actions it builds {#ash-ldap-actions}
@@ -78,9 +82,10 @@ AshAuthentication.Strategy.action(nas, :sign_in, %{"username" => "bob", "passwor
 
 `Macaw.Auth.Ash.Strategy.Ldap.sign_in/4` (`strategy`, `username`, `password`, `opts`) checks the password against the directory ([macaw_auth 07 §3](https://github.com/dcoai/macaw_auth/blob/main/spec/07-native-ldap.md#auth-ldap-flow)) and provisions the user (§4): `{:ok, record}`, or `{:error, reason, knows?}`:
 - a directory refusal gives the source's reason, and **`knows?` is the source's own `knows?/2`** ([macaw_auth 07 §6](https://github.com/dcoai/macaw_auth/blob/main/spec/07-native-ldap.md#auth-ldap-knows)), so `Macaw.Auth.Ash`'s chain passes an unreachable directory, an unknown entry or a direct-bind wrong password on to the next strategy ([01 §2](01-backend.md#ash-authenticate));
-- **a provisioning refusal is always final:** `:username_taken` or `:disabled`.
+- **a provisioning refusal is always final:** `:username_taken`, `:disabled` or `:provision_failed`;
+- **a faulty source configuration** (§1) is `:misconfigured`, not final.
 
-`Macaw.Auth.Ash.Strategy.Ldap.explain_refusal/1` explains a reason, for logs: `:username_taken` is `"a user with that username belongs to another source"`, `:disabled` is `"the user is disabled"`, and every other is the source's explanation.
+`Macaw.Auth.Ash.Strategy.Ldap.explain_refusal/1` explains a reason, for logs: `:username_taken` is `"a user with that username belongs to another source"`, `:disabled` is `"the user is disabled"`, `:misconfigured` is `"the strategy's directory configuration is faulty (source/1 names the fault)"`, `:provision_failed` is `"the directory accepted the user, but the user resource refused the row (logged)"`, and every other is the source's explanation.
 
 ```test:ash-ldap-reasons
 sign_in/4 for alice with a wrong password is {:error, :invalid_credentials, false}; carol is {:error, :not_in_group, true}; an empty password is {:error, :empty_password, false}
@@ -101,8 +106,8 @@ As `Macaw.Auth.Native.Provision` ([macaw_auth 06 §4](https://github.com/dcoai/m
 - **every later sign-in:** the refresh action replaces the row's roles and display name with the directory's, so a user removed from an admin group loses the role at their next sign-in;
 - **a row with that username that another source owns** (a local user, or another directory's) **is never taken over:** `:username_taken`;
 - **a disabled row stays refused,** `:disabled`, left as it is;
-- **a source or disabled field the record lacks raises `KeyError`** (both are read with `Map.fetch!/2`) rather than reading as unset: a missing disabled field never lets a disabled user in;
-- **two first sign-ins at once:** the resource needs **a unique identity on `identity_field`**, so the second create fails; it looks again, once, and uses the row the other made. Any other create failure is a bug in the resource, and raises.
+- **a source or disabled field the record lacks is `:provision_failed`,** logged naming the field, rather than reading as unset: a missing disabled field never lets a disabled user in;
+- **two first sign-ins at once:** the resource needs **a unique identity on `identity_field`**, so the second create fails; it looks again, once, and uses the row the other made. Any other failure of the user resource (the create, the refresh, or the read by identity) is a fault in the resource: `:provision_failed`, logged with Ash's error, never raised.
 
 **What the directory says beyond these is not stored:** its DN, the entry's id, the email, the group DNs (the native source's `extra`). A user resource has no standard place for them.
 
@@ -123,7 +128,11 @@ a disabled provisioned alice is :disabled with the right password and :invalid_c
 ```
 
 ```test:ash-ldap-absent-field
-for alice's existing row and the right password, sign_in/4 with the nas strategy's disabled_field set to :locked_at, or its source_field to :owner, neither an attribute of the user resource, raises KeyError naming the field
+for alice's existing row and the right password, sign_in/4 with the nas strategy's disabled_field set to :locked_at, or its source_field to :owner, neither an attribute of the user resource, is {:error, :provision_failed, true}, with an error logged naming the field
+```
+
+```test:ash-ldap-provision-failed
+a user resource whose provision action refuses the row (a required attribute the directory doesn't give) makes a first sign-in {:error, :provision_failed, true}, with Ash's error logged, and no row
 ```
 
 ```test:ash-ldap-session

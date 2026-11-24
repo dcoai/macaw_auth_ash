@@ -87,7 +87,7 @@ defmodule Macaw.Auth.Ash do
   @spec authenticate(map(), keyword()) ::
           {:ok, User.t()} | {:error, :invalid_credentials | :disabled | :throttled}
   def authenticate(credentials, opts \\ []) do
-    config = Config.get()
+    config = Config.get!()
     username = credentials[:username] |> text() |> String.trim()
     password = text(credentials[:password])
     key = throttle_key(username)
@@ -145,9 +145,18 @@ defmodule Macaw.Auth.Ash do
   defp throttle_key(""), do: :invalid
   defp throttle_key(username), do: String.downcase(username)
 
-  defp address(nil), do: nil
+  # An address that isn't one (a malformed tuple, any other term) is no
+  # address, as when none is given: never a crash of the sign-in.
   defp address(ip) when is_binary(ip), do: ip
-  defp address(ip) when is_tuple(ip), do: ip |> :inet.ntoa() |> to_string()
+
+  defp address(ip) when is_tuple(ip) do
+    case :inet.ntoa(ip) do
+      {:error, _} -> nil
+      text -> to_string(text)
+    end
+  end
+
+  defp address(_other), do: nil
 
   defp clock(opts) do
     case Keyword.get(opts, :now) do
@@ -235,7 +244,7 @@ defmodule Macaw.Auth.Ash do
   or any timestamp), and no second factor (see the moduledoc).
   """
   @spec to_user(struct(), Config.t()) :: User.t()
-  def to_user(record, %Config{} = config \\ Config.get()) do
+  def to_user(record, %Config{} = config \\ Config.get!()) do
     %User{
       id: Map.fetch!(record, config.primary_key),
       username: to_string(Map.fetch!(record, config.username_field)),
@@ -272,20 +281,21 @@ defmodule Macaw.Auth.Ash do
   """
   @impl Macaw.Auth.Backend
   @spec session_idle_seconds(keyword()) :: pos_integer()
-  def session_idle_seconds(_opts), do: Config.get().idle_days * 86_400
+  def session_idle_seconds(_opts), do: Config.get!().idle_days * 86_400
 
   @doc """
-  Checks the whole configuration (`Macaw.Auth.Ash.Config.get/0`: the
+  Checks the whole configuration (`Macaw.Auth.Ash.Config.get!/0`: the
   resources, the strategies and every LDAP strategy's fields, the
   notifier, `idle_days` against the token lifetime): `:ok`, or
   `ArgumentError` naming the fault. macaw_auth's application calls it at
   start, so a misconfigured host refuses boot rather than failing its
-  first sign-in.
+  first sign-in. `Macaw.Auth.Ash.Config.get/0` is the same check as a
+  value.
   """
   @impl Macaw.Auth.Backend
   @spec check_config!() :: :ok
   def check_config! do
-    %Config{} = Config.get()
+    %Config{} = Config.get!()
     :ok
   end
 

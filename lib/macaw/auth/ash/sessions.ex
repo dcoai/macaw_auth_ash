@@ -66,7 +66,7 @@ defmodule Macaw.Auth.Ash.Sessions do
   """
   @spec create(User.t(), keyword()) :: {:ok, binary(), Session.t()} | {:error, :invalid}
   def create(%User{} = user, opts) do
-    config = Config.get()
+    config = Config.get!()
 
     case Ash.get(config.user_resource, user.id, ash(config) ++ [not_found_error?: false]) do
       {:ok, nil} -> {:error, :invalid}
@@ -119,7 +119,7 @@ defmodule Macaw.Auth.Ash.Sessions do
   @spec fetch(binary(), keyword()) ::
           {:ok, User.t(), Session.t()} | {:error, :invalid | :expired | :disabled}
   def fetch(token, opts) when is_binary(token) do
-    config = Config.get()
+    config = Config.get!()
 
     with true <- String.valid?(token) and token =~ @jwt,
          {:ok, %{"jti" => jti, "sub" => subject}, _resource} <-
@@ -136,7 +136,7 @@ defmodule Macaw.Auth.Ash.Sessions do
   @spec fetch_by_id(term(), keyword()) ::
           {:ok, User.t(), Session.t()} | {:error, :invalid | :expired | :disabled}
   def fetch_by_id(id, opts) when is_binary(id) do
-    config = Config.get()
+    config = Config.get!()
 
     case row(config, id) do
       nil -> {:error, :invalid}
@@ -220,7 +220,7 @@ defmodule Macaw.Auth.Ash.Sessions do
   @doc "A user's sessions, newest first (created at, then id: timestamps can tie)."
   @spec list(term(), keyword()) :: [Session.t()]
   def list(user_id, _opts) do
-    config = Config.get()
+    config = Config.get!()
 
     config
     |> rows_of(user_id)
@@ -244,14 +244,14 @@ defmodule Macaw.Auth.Ash.Sessions do
   """
   @spec revoke(term(), keyword()) :: {term(), [term()]}
   def revoke({:user, user_id}, opts) do
-    config = Config.get()
+    config = Config.get!()
     except = Keyword.get(opts, :except)
     ids = for row <- rows_of(config, user_id), row.jti != except, do: row.jti
     {user_id, Enum.map(revoke_rows(config, ids), & &1.jti)}
   end
 
   def revoke(id, _opts) when is_binary(id) do
-    config = Config.get()
+    config = Config.get!()
 
     case revoke_rows(config, [id]) do
       [row] ->
@@ -292,7 +292,7 @@ defmodule Macaw.Auth.Ash.Sessions do
   """
   @spec complete_step(term(), Macaw.Auth.step(), keyword()) :: :ok | {:error, :invalid}
   def complete_step(id, step, _opts) when is_binary(id) do
-    config = Config.get()
+    config = Config.get!()
 
     case row(config, id) do
       nil ->
