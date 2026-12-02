@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.4.0 (2026-12-02)
+
+**Breaking: on macaw_auth 0.6.0 from Hex, whose contract it implements in full, with a password change that keeps the caller's session, `must_change_password` mapped at last, errors as values, and, for now, no sign-in throttle (#39).** Read each **Breaking** entry below.
 
 - **Breaking: on macaw_auth `~> 0.6.0`, whose contract this backend now implements in full** (#38, #13, #3). The kit runs its thirty tests: twenty pass, and the nine second-factor tests and the throttle test are pending, each saying why.
   - **Breaking, security: sign-in failures are no longer throttled.** macaw_auth 0.6 keeps its native throttle's counts in the native backend's own table, read through its repo, which an Ash host has none of. Under 0.6 every sign-in through this backend raised there, so `authenticate/2` no longer calls it, and never answers `:throttled`. This backend's own throttle is #39. Until then, **a host that needs sign-in throttling limits its sign-in route's request rate** (`Macaw.Plug.RateLimit`, macaw_host). This was the owner's decision, to release on macaw_auth's current contract rather than wait.
