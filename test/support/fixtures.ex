@@ -22,13 +22,9 @@ defmodule Macaw.Auth.Ash.Test.Fixtures do
 
   alias Macaw.Auth.Ash.Test.{Repo, User}
 
-  # The sign-in throttle's counts are global (an ETS table macaw_auth's
-  # application owns), so each test starts with none.
+  # Every row is the test's own, in its sandboxed transaction.
   @impl true
-  def reset! do
-    :ok = Macaw.Auth.Native.Throttle.reset()
-    :ok = Ecto.Adapters.SQL.Sandbox.checkout(Repo)
-  end
+  def reset!, do: :ok = Ecto.Adapters.SQL.Sandbox.checkout(Repo)
 
   @impl true
   def user!(attrs) do
@@ -48,7 +44,8 @@ defmodule Macaw.Auth.Ash.Test.Fixtures do
           username: Map.get(attrs, :username, "user#{n}"),
           hashed_password: Bcrypt.hash_pwd_salt(password),
           display_name: Map.get(attrs, :display_name, "User #{n}"),
-          roles: Map.get(attrs, :roles, ["viewer"])
+          roles: Map.get(attrs, :roles, ["viewer"]),
+          must_change_password: Map.get(attrs, :must_change_password, false)
         },
         authorize?: false
       )
@@ -90,4 +87,13 @@ defmodule Macaw.Auth.Ash.Test.Fixtures do
 
   @impl true
   def enroll_second_factor!(_user), do: fn -> "000000" end
+
+  # An `idle_days` of 0, which `Macaw.Auth.Ash.Config` refuses; the restore
+  # puts the settings back as they were.
+  @impl true
+  def break_config! do
+    previous = Application.get_env(:macaw_auth, Macaw.Auth.Ash)
+    Application.put_env(:macaw_auth, Macaw.Auth.Ash, Keyword.put(previous, :idle_days, 0))
+    fn -> Application.put_env(:macaw_auth, Macaw.Auth.Ash, previous) end
+  end
 end

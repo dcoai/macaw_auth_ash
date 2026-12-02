@@ -18,16 +18,19 @@ defmodule Macaw.Auth.Ash do
 
   - **Who someone is**: `authenticate/2` runs the configured
     AshAuthentication strategies in order, as `Macaw.Auth.Native` runs its
-    sources: the first that knows the user decides; failures back off by
-    macaw_auth's native throttle.
+    sources: the first that knows the user decides. **Sign-in failures
+    are not throttled** (see `authenticate/2`).
   - **Their sessions**: stored user tokens in the token resource
     (`Macaw.Auth.Ash.Sessions`, which says why).
+  - **Their passwords**: `change_password/3`, a user's own change, proven
+    by the current password (`Macaw.Auth.Ash.PasswordChange`).
 
   **The second factor is unsupported.** AshAuthentication 4.x, the stable
   line this backend targets, has no TOTP strategy (5.0, a release
   candidate as this is written, adds one). So every user reports
   `second_factor: :none`, no session owes the step, and
-  `verify_second_factor/3` refuses with `{:error, :unsupported}`. The
+  `verify_second_factor/3` and the three enrollment-ticket callbacks
+  refuse with `{:error, :unsupported}`. The
   conformance kit runs with its second-factor block pending, saying why,
   rather than passed by a stub. A host that needs a second factor today
   uses `Macaw.Auth.Native`.
@@ -39,17 +42,15 @@ defmodule Macaw.Auth.Ash do
   import Ash.Expr, only: [ref: 1]
 
   alias AshAuthentication.Strategy.Password
-  alias Macaw.Auth.Ash.{Config, Sessions}
+  alias Macaw.Auth.Ash.{Config, PasswordChange, Sessions}
   alias Macaw.Auth.Ash.Strategy.Ldap
-  alias Macaw.Auth.Native.Throttle
   alias Macaw.Auth.User
 
   @doc """
   Checks `%{username: _, password: _}` against the configured strategies,
   in order: `{:ok, %Macaw.Auth.User{}}`, or `{:error, :invalid_credentials
-  | :disabled | :throttled}`. Options: `:remote_ip` (a string or an
-  address tuple; the client's, for the throttle's address key), `:now` (a
-  `DateTime`, for the throttle's clock).
+  | :disabled}`. The contract's options (`:remote_ip`, `:now`) are
+  accepted and, with no throttle to key or time, unused.
 
   **The first strategy that knows the user decides.** A password
   strategy knows a user who has a row with a password hash; an LDAP
@@ -69,15 +70,12 @@ defmodule Macaw.Auth.Ash do
   A disabled user (`disabled_field`) is refused with `:disabled`, only
   after the right password, so the refusal tells a guesser nothing.
 
-  **Throttled** as the native backend is, by its throttle
-  (`Macaw.Auth.Native.Throttle`, which macaw_auth's application starts
-  whichever backend is configured): failures back off per username
-  (trimmed and case-folded; an empty one shares one key) and per
-  `:remote_ip`. While either waits, the attempt is refused `:throttled`
-  without checking the password, and not counted, but a hash's time is
-  still spent (as for an empty field), so the response time doesn't tell
-  a guesser when the block starts or ends. Every other refusal counts as
-  a failure; a success resets the username's count, never the address's.
+  **Not throttled.** macaw_auth 0.6 keeps its native throttle's counts in
+  the native backend's own table, which an Ash host doesn't have, so this
+  backend no longer uses it, and has no throttle of its own yet
+  (macaw_auth_ash#39). Repeated wrong passwords are refused one by one, as
+  fast as a guesser sends them. A host that needs sign-in throttling today
+  rate-limits its sign-in route (`Macaw.Plug.RateLimit`).
 
   Emits `[:macaw_auth, :ash, :authenticate]` with `%{count: 1}` and
   `%{result: :ok | :error, reason: term, strategy: name | nil, user_id:
@@ -85,31 +83,12 @@ defmodule Macaw.Auth.Ash do
   """
   @impl Macaw.Auth.Backend
   @spec authenticate(map(), keyword()) ::
-          {:ok, User.t()} | {:error, :invalid_credentials | :disabled | :throttled}
-  def authenticate(credentials, opts \\ []) do
+          {:ok, User.t()} | {:error, :invalid_credentials | :disabled}
+  def authenticate(credentials, _opts \\ []) do
     config = Config.get!()
     username = credentials |> credential(:username) |> text() |> String.trim()
     password = credentials |> credential(:password) |> text()
-    key = throttle_key(username)
-    ip = address(Keyword.get(opts, :remote_ip))
-    now = clock(opts)
-
-    case Throttle.check(key, ip, now) do
-      {:delay, _ms} ->
-        simulate(config)
-        event(:error, :throttled, nil, nil)
-        {:error, :throttled}
-
-      :ok ->
-        result = check(config, username, password)
-
-        case result do
-          {:ok, _user} -> Throttle.success(key)
-          {:error, _reason} -> Throttle.failure(key, ip, now)
-        end
-
-        result
-    end
+    check(config, username, password)
   end
 
   defp check(config, username, password) do
@@ -144,31 +123,6 @@ defmodule Macaw.Auth.Ash do
 
   defp text(value) when is_binary(value), do: value
   defp text(_), do: ""
-
-  # One count for `Alice`, ` alice` and `ALICE`; every empty username
-  # shares the one key it can never sign in with.
-  defp throttle_key(""), do: :invalid
-  defp throttle_key(username), do: String.downcase(username)
-
-  # An address that isn't one (a malformed tuple, any other term) is no
-  # address, as when none is given: never a crash of the sign-in.
-  defp address(ip) when is_binary(ip), do: ip
-
-  defp address(ip) when is_tuple(ip) do
-    case :inet.ntoa(ip) do
-      {:error, _} -> nil
-      text -> to_string(text)
-    end
-  end
-
-  defp address(_other), do: nil
-
-  defp clock(opts) do
-    case Keyword.get(opts, :now) do
-      %DateTime{} = now -> DateTime.to_unix(now, :millisecond)
-      nil -> Throttle.now()
-    end
-  end
 
   defp chain(config, username, password) do
     Enum.reduce_while(config.strategies, {:error, :invalid_credentials, nil}, fn strategy, _ ->
@@ -246,7 +200,9 @@ defmodule Macaw.Auth.Ash do
   A user record as the contract's `%Macaw.Auth.User{}`: the username from
   `username_field`, roles from `roles_from`, the source from
   `source_field` (else `"local"`), disabled from `disabled_field` (true,
-  or any timestamp), and no second factor (see the moduledoc).
+  or any timestamp), a password change owed from
+  `must_change_password_field` (only `true` owes one), and no second
+  factor (see the moduledoc).
   """
   @spec to_user(struct(), Config.t()) :: User.t()
   def to_user(record, %Config{} = config \\ Config.get!()) do
@@ -257,6 +213,7 @@ defmodule Macaw.Auth.Ash do
       source: field(record, config.source_field) || "local",
       roles: roles(record, config.roles_from),
       disabled: disabled?(field(record, config.disabled_field)),
+      must_change_password: PasswordChange.owes?(record, config),
       second_factor: :none
     }
   end
@@ -320,4 +277,28 @@ defmodule Macaw.Auth.Ash do
   """
   @impl Macaw.Auth.Backend
   def verify_second_factor(_session_id, _code, _opts), do: {:error, :unsupported}
+
+  @doc """
+  Changes a user's own password: `Macaw.Auth.Ash.PasswordChange.change/3`,
+  which says how. Options: `:current` (the current password, or `:owed`),
+  `:except` (the session kept), `:announce` (default true).
+  """
+  @impl Macaw.Auth.Backend
+  @spec change_password(term(), term(), keyword()) :: :ok | {:error, atom()}
+  defdelegate change_password(user_id, password, opts), to: PasswordChange, as: :change
+
+  @doc """
+  Unsupported, as the second factor is: `{:error, :unsupported}`. No user
+  owes enrollment under this backend, so none is given a ticket.
+  """
+  @impl Macaw.Auth.Backend
+  def enrollment_ticket(_user, _opts), do: {:error, :unsupported}
+
+  @doc "Unsupported: `{:error, :unsupported}` (see `enrollment_ticket/2`)."
+  @impl Macaw.Auth.Backend
+  def enrollment(_ticket, _opts), do: {:error, :unsupported}
+
+  @doc "Unsupported: `{:error, :unsupported}` (see `enrollment_ticket/2`)."
+  @impl Macaw.Auth.Backend
+  def enroll_second_factor(_ticket, _code, _opts), do: {:error, :unsupported}
 end

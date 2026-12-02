@@ -1,5 +1,5 @@
 defmodule Macaw.Auth.Ash.PlugTest do
-  @moduledoc "macaw_auth's plugs over this backend: a session cookie's token resolves to its user."
+  @moduledoc "macaw_auth's plugs over this backend: a Plug session's session id resolves to its user."
 
   use ExUnit.Case, async: false
 
@@ -25,9 +25,9 @@ defmodule Macaw.Auth.Ash.PlugTest do
   test "a signed-in user passes, with user, session and no pending step" do
     {_user, creds} = Fixtures.user!(%{roles: ["admin"]})
     {:ok, user} = Auth.authenticate(creds)
-    {:ok, token, session} = Auth.create_session(user, remote_ip: "203.0.113.7")
+    {:ok, _token, session} = Auth.create_session(user, remote_ip: "203.0.113.7")
 
-    conn = request("/reports", %{AuthPlug.token_key() => token})
+    conn = request("/reports", %{AuthPlug.session_key() => session.id})
 
     refute conn.halted
     assert conn.assigns.current_user.id == user.id
@@ -40,15 +40,15 @@ defmodule Macaw.Auth.Ash.PlugTest do
   @tag verifies: "ash-plug-revoked"
   test "a revoked session is signed out, and sent to sign in" do
     {user, _} = Fixtures.user!(%{})
-    {:ok, token, session} = Auth.create_session(user)
+    {:ok, _token, session} = Auth.create_session(user)
     :ok = Auth.revoke(session.id)
 
-    conn = request("/reports", %{AuthPlug.token_key() => token})
+    conn = request("/reports", %{AuthPlug.session_key() => session.id})
 
     assert conn.halted and conn.status == 302
     assert conn |> get_resp_header("location") |> List.first() == "/login"
     assert conn.assigns.current_user == nil
-    assert get_session(conn, AuthPlug.token_key()) == nil
+    assert get_session(conn, AuthPlug.session_key()) == nil
   end
 
   @tag verifies: "ash-plug-deleted-user"
@@ -66,7 +66,7 @@ defmodule Macaw.Auth.Ash.PlugTest do
     assert conn.status == 302
     assert conn |> get_resp_header("location") |> List.first() == "/login"
     assert Phoenix.Flash.get(conn.assigns.flash, :error) == "You could not be signed in."
-    assert get_session(conn, AuthPlug.token_key()) == nil
+    assert get_session(conn, AuthPlug.session_key()) == nil
     assert get_session(conn, "kept") == "as it was"
     refute Map.has_key?(conn.resp_cookies, AuthPlug.remember_cookie())
     assert Auth.list_sessions(user.id) == []

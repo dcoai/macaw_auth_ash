@@ -23,7 +23,9 @@ Its transformer runs after AshAuthentication's token transformer, whose actions 
 - **`:macaw_auth_update`,** an update accepting `extra_data`: a session's use, its steps;
 - **`:macaw_auth_revoke`,** an update accepting nothing that sets `purpose` to `"revocation"`, **keeping the row's own expiry,** so the expunger still removes it.
 
-And it puts **`Macaw.Auth.Ash.AnnounceRevocation`** on AshAuthentication's `revoke_all_stored_for_subject` action (when that is an update without it already): that action is how log-out-everywhere revokes, as a bulk update without notifications, so a notifier alone would never hear of it ([04 §2](04-notifier.md#ash-announce-revocation)).
+And it puts two changes on AshAuthentication's `revoke_all_stored_for_subject` action (when that is an update, each only if it isn't there already):
+- **`Macaw.Auth.Ash.SpareSession`,** which leaves out the session a password change keeps, when the revocation's actor is a `%Macaw.Auth.Ash.PasswordChange{}` naming it, and changes nothing otherwise ([01 §2.2](01-backend.md#ash-change-password));
+- **`Macaw.Auth.Ash.AnnounceRevocation`:** that action is how log-out-everywhere revokes, as a bulk update without notifications, so a notifier alone would never hear of it ([04 §2](04-notifier.md#ash-announce-revocation)).
 
 It marks the resource as extended (a persisted `:macaw_auth_ash_token?`), which `Macaw.Auth.Ash.Config` requires of the configured token resource ([01 §1](01-backend.md#ash-config)).
 

@@ -16,7 +16,7 @@ An Ash host keeps Ash's registration, magic links, passkeys and policies; Macaw 
 
 <!-- surfex: class orientation -->
 
-- **`macaw_auth` `~> 0.4.1`,** from Hex: the contract (v0.4.0's: `check_config!/0`, which macaw_auth's application calls at start, so a misconfigured backend refuses boot; and v0.2.0's: `session_idle_seconds/1`, `create_session/2`'s `{:error, :invalid}` for a deleted user, `complete_step/3`'s for a session gone), the plugs and hooks it serves, the conformance kit it runs, the LDAP source its strategy wraps, `Macaw.Auth.announce_revoked/2`, which v0.1.1 added for this library's notifier (macaw_compose#53), and `Macaw.Auth.Native.Throttle`, the native sign-in throttle the backend reuses as it is ([01 §2.1](01-backend.md#ash-throttle)); macaw_auth's application starts it whichever backend is configured. Phoenix, LiveView and PubSub come through it.
+- **`macaw_auth`,** from Hex: the contract, whose every callback this backend implements ([01](01-backend.md#ash-backend)): `check_config!/0`, which macaw_auth's application calls at start, so a misconfigured backend refuses boot; `session_idle_seconds/1`; `create_session/2`'s `{:error, :invalid}` for a deleted user and `complete_step/3`'s for a session gone; `change_password/3` with its proof, `:current` ([01 §2.2](01-backend.md#ash-change-password)); and the enrollment-ticket callbacks, unsupported here (§3). Also the plugs and hooks it serves, the conformance kit it runs, the LDAP source its strategy wraps, and `Macaw.Auth.announce_revoked/2`, which it added for this library's notifier (macaw_compose#53). Its native sign-in throttle is no longer used: it keeps its counts in the native backend's table ([01 §2.1](01-backend.md#ash-throttle)). Phoenix, LiveView and PubSub come through it.
 - **`ash_authentication` `~> 4.15`, the stable line** (4.15.0 locked), and **`ash` `~> 3.7`** (3.37.2 locked). AshAuthentication's TOTP strategy exists only in 5.0, a release candidate when this was built; the versions were checked before the work started, and the stable line was chosen (macaw_compose#53).
 - **AshAuthentication's Apple strategy is unsafe on this line.** ash_authentication 4.x requires `assent < 0.3.0`, and every assent before 0.3.2 lets the unsigned `user` parameter of a Sign in with Apple callback override the verified ID token's `sub` and `email` (EEF-CVE-2026-117656, CRITICAL), so anyone with an Apple ID can sign in as another user. This library uses no Apple strategy and acknowledges only that advisory, by its id and with its reason, in `ci/advisories_allowlist.exs` (`ci/advisories.exs` in CI fails on any other, and on an entry the audit no longer reports). A host must not add an Apple strategy to its user resource until ash_authentication allows assent 0.3.2 (macaw#214).
 - **OTP applications:** `:logger`, `:crypto`, `:eldap`, `:ssl`, `:public_key`.
@@ -40,13 +40,15 @@ config :macaw_auth, Macaw.Auth.Ash,
 
 AshAuthentication 4.x has no TOTP strategy. So under this backend:
 - **every user reports `second_factor: :none`,** and no session owes the step;
-- **`verify_second_factor/3` refuses every code** with `{:error, :unsupported}`;
+- **`verify_second_factor/3` refuses every code** with `{:error, :unsupported}`, and so do the enrollment-ticket callbacks (`enrollment_ticket/2`, `enrollment/2`, `enroll_second_factor/3`): no user owes enrollment, so none is given a ticket;
 - **the conformance kit runs with its second-factor block pending,** saying why in every run (`"AshAuthentication 4.x has no TOTP strategy; supported when 5.0 is final"`), rather than passed by a stub ([macaw_auth 04 §3](https://github.com/dcoai/macaw_auth/blob/main/spec/04-conformance.md#auth-kit-pending)). Its fixtures refuse to make a user with a second factor other than `:none`.
 
 The contract doesn't change when 5.0 is final; only this backend gains it. A host that needs a second factor today uses macaw_auth's native backend.
 
+The kit's throttle test is pending too, for the throttle this backend doesn't have yet (`"no sign-in throttle of this backend's own yet (macaw_auth_ash#39)"`, [01 §2.1](01-backend.md#ash-throttle)). Its fixtures break the configuration for the kit's configuration test with an `idle_days` of 0, which `check_config!/0` refuses.
+
 ```test:ash-kit
-the kit run against Macaw.Auth.Ash passes its seventeen tests outside the second factor, and reports the five second-factor tests skipped as pending with the reason above
+the kit run against Macaw.Auth.Ash passes its twenty tests outside the second factor and the throttle, and reports the nine second-factor tests and the one throttle test skipped as pending, each with its reason above
 ```
 
 ```test:ash-unsupported
@@ -60,11 +62,11 @@ Macaw.Auth.verify_second_factor(session.id, "123456") under this backend is {:er
 Like `macaw_auth`, it sits outside Macaw's composition model, among the host libraries ([macaw_compose 00 §4](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#overview-packaging)). The host's router uses `Macaw.Auth.Plug` and `Macaw.Auth.Live` as with any backend ([macaw_auth 02](https://github.com/dcoai/macaw_auth/blob/main/spec/02-plugs.md#auth-plug), [03](https://github.com/dcoai/macaw_auth/blob/main/spec/03-live.md#auth-live)). No Ash-based adopter exists yet, so it has no adoption proposal (macaw_compose#32).
 
 ```test:ash-plug
-through Macaw.Auth.Plug, a session cookie's token resolves to its user, roles and session (remote_ip kept) with no pending step
+through Macaw.Auth.Plug, the session id the Plug session holds resolves to its user, roles and session (remote_ip kept) with no pending step
 ```
 
 ```test:ash-plug-revoked
-through Macaw.Auth.Plug, a revoked session's request is sent to "/login" and loses the token from the session
+through Macaw.Auth.Plug, a revoked session's request is sent to "/login" and loses the session id from the Plug session
 ```
 
 ## 5. Errors are values {#ash-errors-values}

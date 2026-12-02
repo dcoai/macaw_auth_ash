@@ -29,6 +29,7 @@ if config_env() == :test do
     display_name_field: :display_name,
     source_field: :source,
     disabled_field: :disabled_at,
+    must_change_password_field: :must_change_password,
     idle_days: 14
 
   # Cheap hashes: the tests count work, not seconds.

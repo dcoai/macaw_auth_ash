@@ -66,6 +66,7 @@ defmodule Macaw.Auth.Ash.Test.User do
     attribute(:roles, {:array, :string}, default: [], allow_nil?: false, public?: true)
     attribute(:source, :string, default: "local", allow_nil?: false, public?: true)
     attribute(:disabled_at, :utc_datetime_usec, public?: true)
+    attribute(:must_change_password, :boolean, default: false, allow_nil?: false, public?: true)
   end
 
   # No actor may read or write a user: Macaw.Auth.Ash makes every call with
@@ -86,10 +87,12 @@ defmodule Macaw.Auth.Ash.Test.User do
   end
 
   actions do
-    defaults([:read, :destroy])
+    # The primary update is what Macaw.Auth.Ash.change_password/3 writes a
+    # new hash through (`password_change_action`'s default).
+    defaults([:read, :destroy, update: [:display_name]])
 
     create :seed do
-      accept([:username, :hashed_password, :display_name, :roles, :source])
+      accept([:username, :hashed_password, :display_name, :roles, :source, :must_change_password])
     end
 
     update :disable do

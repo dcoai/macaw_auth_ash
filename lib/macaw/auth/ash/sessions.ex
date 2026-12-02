@@ -76,7 +76,9 @@ defmodule Macaw.Auth.Ash.Sessions do
 
   defp start(config, user, record, opts) do
     now = now(opts)
-    {:ok, token, %{"jti" => jti}} = Jwt.token_for_user(record, %{"purpose" => "user"})
+
+    {:ok, token, %{"jti" => jti, "exp" => exp}} =
+      Jwt.token_for_user(record, %{"purpose" => "user"})
 
     meta = %{
       "created_at" => DateTime.to_iso8601(now),
@@ -97,7 +99,7 @@ defmodule Macaw.Auth.Ash.Sessions do
         authorize?: false
       )
 
-    {:ok, token, to_session(jti, user.id, meta)}
+    {:ok, token, to_session(jti, user.id, meta, DateTime.from_unix!(exp))}
   end
 
   defp ip(nil), do: nil
@@ -189,10 +191,10 @@ defmodule Macaw.Auth.Ash.Sessions do
             meta = Map.put(meta, "last_used_at", DateTime.to_iso8601(now))
 
             with :ok <- update_meta(config, row, meta),
-                 do: {:ok, user, to_session(row.jti, user.id, meta)}
+                 do: {:ok, user, to_session(row.jti, user.id, meta, row.expires_at)}
 
           true ->
-            {:ok, user, to_session(row.jti, user.id, meta)}
+            {:ok, user, to_session(row.jti, user.id, meta, row.expires_at)}
         end
     end
   end
@@ -224,7 +226,7 @@ defmodule Macaw.Auth.Ash.Sessions do
 
     config
     |> rows_of(user_id)
-    |> Enum.map(&to_session(&1.jti, user_id, meta(&1)))
+    |> Enum.map(&to_session(&1.jti, user_id, meta(&1), &1.expires_at))
     |> Enum.sort_by(&{DateTime.to_unix(&1.created_at, :microsecond), &1.id}, :desc)
   end
 
@@ -344,10 +346,13 @@ defmodule Macaw.Auth.Ash.Sessions do
         struct(config.user_resource, [{config.primary_key, user_id}])
       )
 
-  defp to_session(jti, user_id, meta) do
+  # `expires_at` is the JWT's expiry, which the row keeps: the session's
+  # absolute limit, so the remember cookie lives no longer than the token.
+  defp to_session(jti, user_id, meta, expires_at) do
     %Session{
       id: jti,
       user_id: user_id,
+      expires_at: expires_at,
       created_at: timestamp(meta["created_at"]),
       last_used_at: timestamp(meta["last_used_at"]),
       remote_ip: meta["remote_ip"],

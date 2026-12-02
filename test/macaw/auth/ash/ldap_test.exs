@@ -269,14 +269,16 @@ defmodule Macaw.Auth.Ash.Strategy.LdapTest do
     assert Hash.work(fn -> Auth.authenticate(%{emptied | password: ""}) end) == [:simulate]
     assert Hash.work(fn -> Auth.authenticate(%{mistyped | password: "wrong"}) end) == [:valid?]
 
-    # The address may be a tuple: it counts as its string.
+    # No throttle (macaw_auth_ash#39): failures from an address, a tuple
+    # here, hold nobody back from it, the directory's user included.
     for n <- 1..5 do
       Auth.authenticate(%{username: "nobody#{n}", password: "x"}, remote_ip: {198, 51, 100, 9})
     end
 
-    assert Auth.authenticate(%{username: "alice", password: "alice-password"},
-             remote_ip: "198.51.100.9"
-           ) == {:error, :throttled}
+    assert {:ok, %{username: "alice"}} =
+             Auth.authenticate(%{username: "alice", password: "alice-password"},
+               remote_ip: "198.51.100.9"
+             )
   end
 
   @tag verifies: "ash-ldap"
@@ -453,8 +455,21 @@ defmodule Macaw.Auth.Ash.Strategy.LdapTest do
              disabled_at: nil
            }
 
+    # must_change_password is the backend's field (must_change_password_field), not the
+    # directory's: a provisioned row takes its default, false.
+    assert record.must_change_password == false
+
     assert User |> Ash.Resource.Info.attributes() |> Enum.map(& &1.name) |> Enum.sort() ==
-             [:disabled_at, :display_name, :hashed_password, :id, :roles, :source, :username]
+             [
+               :disabled_at,
+               :display_name,
+               :hashed_password,
+               :id,
+               :must_change_password,
+               :roles,
+               :source,
+               :username
+             ]
 
     # The identity on the username: a second row for it is refused.
     assert {:error, _} =

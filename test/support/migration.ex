@@ -16,6 +16,7 @@ defmodule Macaw.Auth.Ash.Test.Migration do
       add(:roles, {:array, :text}, null: false, default: "[]")
       add(:source, :text, null: false, default: "local")
       add(:disabled_at, :utc_datetime_usec)
+      add(:must_change_password, :boolean, null: false, default: false)
     end
 
     create(unique_index(:users, [:username], name: "users_unique_username_index"))

@@ -50,7 +50,7 @@ defmodule Macaw.Auth.Ash.MixProject do
 
   defp deps do
     [
-      {:macaw_auth, "~> 0.4.1"},
+      {:macaw_auth, "~> 0.6.0"},
       {:ash, "~> 3.7"},
       {:ash_authentication, "~> 4.15 and >= 4.15.1"},
       {:ash_sqlite, "~> 0.3", only: :test},

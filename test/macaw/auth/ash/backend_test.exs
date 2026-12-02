@@ -140,81 +140,27 @@ defmodule Macaw.Auth.Ash.BackendTest do
 
   def shouted(record), do: Enum.map(record.roles, &String.upcase/1)
 
-  # The throttle is macaw_auth's native one (`Macaw.Auth.Native.Throttle`):
-  # its backoff and sweep are tested there; here, that this backend counts
-  # and honors it as the native backend does.
-  describe "throttle" do
-    @t0 ~U[2026-01-01 00:00:00.000Z]
+  @t0 ~U[2026-01-01 00:00:00.000Z]
 
-    defp at(ms), do: DateTime.add(@t0, ms, :millisecond)
+  defp at(ms), do: DateTime.add(@t0, ms, :millisecond)
 
-    defp fail_times(creds, n, opts) do
-      for _ <- 1..n do
+  # No throttle (macaw_auth_ash#39): macaw_auth 0.6's native one keeps its
+  # counts in the native backend's table, which an Ash host has none of.
+  describe "no throttle" do
+    @tag verifies: "ash-no-throttle"
+    test "every attempt is checked: six failures, then the right password signs in" do
+      {_user, creds} = Fixtures.user!(%{})
+      opts = [remote_ip: "192.0.2.1", now: @t0]
+
+      for _ <- 1..6 do
         assert Auth.authenticate(%{creds | password: "wrong"}, opts) ==
                  {:error, :invalid_credentials}
       end
+
+      assert {:ok, _} = Auth.authenticate(creds, opts)
     end
 
-    @tag verifies: "ash-throttle-backoff"
-    test "five failures back off: the right password is throttled until the wait has passed" do
-      {_user, creds} = Fixtures.user!(%{})
-      fail_times(creds, 5, remote_ip: "192.0.2.1", now: @t0)
-
-      assert Auth.authenticate(creds, remote_ip: "192.0.2.1", now: @t0) == {:error, :throttled}
-
-      assert Auth.authenticate(creds, remote_ip: "192.0.2.1", now: at(999)) ==
-               {:error, :throttled}
-
-      assert {:ok, _} = Auth.authenticate(creds, remote_ip: "192.0.2.1", now: at(1_000))
-    end
-
-    @tag verifies: "ash-throttle-per-address"
-    test "per address: failures at five unknown usernames throttle a sixth from that address" do
-      {_user, creds} = Fixtures.user!(%{})
-
-      for n <- 1..5 do
-        assert Auth.authenticate(%{username: "nobody#{n}", password: "x"},
-                 remote_ip: "198.51.100.1",
-                 now: @t0
-               ) == {:error, :invalid_credentials}
-      end
-
-      assert Auth.authenticate(creds, remote_ip: "198.51.100.1", now: @t0) == {:error, :throttled}
-      assert {:ok, _} = Auth.authenticate(creds, remote_ip: "198.51.100.2", now: @t0)
-    end
-
-    @tag verifies: "ash-throttle-per-username"
-    test "per username: failures from five addresses throttle a sixth; another user signs in" do
-      {_user, ned} = Fixtures.user!(%{})
-      {_user, oli} = Fixtures.user!(%{})
-
-      for n <- 1..5, do: fail_times(ned, 1, remote_ip: "203.0.113.#{n}", now: @t0)
-
-      assert Auth.authenticate(ned, remote_ip: "203.0.113.6", now: @t0) == {:error, :throttled}
-      assert {:ok, _} = Auth.authenticate(oli, remote_ip: "203.0.113.6", now: @t0)
-    end
-
-    @tag verifies: "ash-throttle-normalized"
-    test "the username key is trimmed and case-folded" do
-      {_user, creds} = Fixtures.user!(%{})
-      shouted = %{creds | username: " " <> String.upcase(creds.username) <> " "}
-      fail_times(shouted, 5, now: @t0)
-
-      assert Auth.authenticate(creds, now: @t0) == {:error, :throttled}
-    end
-
-    @tag verifies: "ash-throttle-no-address"
-    test "no address, no address key: failures at five usernames don't throttle a sixth" do
-      {_user, creds} = Fixtures.user!(%{})
-
-      for n <- 1..5 do
-        Auth.authenticate(%{username: "nobody#{n}", password: "x"}, now: @t0)
-      end
-
-      assert {:ok, _} = Auth.authenticate(creds, now: @t0)
-    end
-
-    # The plug passes the client's tuple; anything else is no address, so a
+    # The plug passes the client's tuple; anything else is no address, and a
     # caller's malformed one never crashes the sign-in (#31).
     @tag verifies: "ash-bad-address"
     test "an address that isn't one is no address, never a crash" do
@@ -223,134 +169,6 @@ defmodule Macaw.Auth.Ash.BackendTest do
       for bad <- [{999, 1, 1, 1}, 42, [1, 2]] do
         assert {:ok, _} = Auth.authenticate(creds, remote_ip: bad, now: @t0)
       end
-
-      for n <- 1..5 do
-        Auth.authenticate(%{username: "nobody#{n}", password: "x"},
-          remote_ip: {999, 1, 1, 1},
-          now: @t0
-        )
-      end
-
-      assert {:ok, _} = Auth.authenticate(creds, remote_ip: {999, 1, 1, 1}, now: @t0)
-    end
-
-    @tag verifies: "ash-throttle-success-resets-user"
-    test "a success resets the username's count, not the address's" do
-      {_user, kim} = Fixtures.user!(%{})
-      {_user, lee} = Fixtures.user!(%{})
-      ip = [remote_ip: "192.0.2.9"]
-
-      fail_times(kim, 5, ip ++ [now: @t0])
-      assert {:ok, _} = Auth.authenticate(kim, remote_ip: "192.0.2.10", now: at(1_000))
-
-      # kim's own count is gone: four more failures leave her free.
-      fail_times(kim, 4, remote_ip: "192.0.2.11", now: at(1_000))
-      assert {:ok, _} = Auth.authenticate(kim, remote_ip: "192.0.2.11", now: at(1_000))
-
-      # 192.0.2.9's count is not: one more failure from it throttles lee.
-      fail_times(kim, 1, ip ++ [now: at(1_000)])
-      assert Auth.authenticate(lee, ip ++ [now: at(1_001)]) == {:error, :throttled}
-    end
-
-    @tag verifies: "ash-throttle-empty"
-    test "an empty username counts, on one shared key" do
-      {_user, creds} = Fixtures.user!(%{})
-
-      for _ <- 1..5 do
-        assert Auth.authenticate(%{username: " ", password: "x"},
-                 remote_ip: "192.0.2.20",
-                 now: @t0
-               ) == {:error, :invalid_credentials}
-      end
-
-      assert Auth.authenticate(%{username: "", password: "x"}, now: @t0) == {:error, :throttled}
-      assert Auth.authenticate(creds, remote_ip: "192.0.2.20", now: @t0) == {:error, :throttled}
-    end
-
-    @tag verifies: "ash-throttle-unchecked"
-    test "a throttled attempt is not checked, emits :throttled, and is not counted" do
-      {_user, creds} = Fixtures.user!(%{})
-      fail_times(creds, 5, now: @t0)
-      rows = length(Ash.read!(Token, action: :macaw_auth_read, authorize?: false))
-
-      ref = :telemetry_test.attach_event_handlers(self(), [[:macaw_auth, :ash, :authenticate]])
-      assert Auth.authenticate(creds, now: @t0) == {:error, :throttled}
-
-      assert_receive {[:macaw_auth, :ash, :authenticate], ^ref, %{count: 1},
-                      %{result: :error, reason: :throttled, strategy: nil, user_id: nil}}
-
-      :telemetry.detach(ref)
-
-      # A checked right password leaves a revoked sign-in token; this left none.
-      assert length(Ash.read!(Token, action: :macaw_auth_read, authorize?: false)) == rows
-
-      # Not counted: the wait is still five failures' (1 s), not six's.
-      assert {:ok, _} = Auth.authenticate(creds, now: at(1_000))
-    end
-
-    @tag verifies: "ash-throttle-timing"
-    test "a throttled attempt still spends a hash's time" do
-      {_user, blocked} = Fixtures.user!(%{})
-      {_user, checked} = Fixtures.user!(%{})
-      fail_times(blocked, 5, now: @t0)
-
-      # The right password, unchecked: one hash against nothing.
-      assert Hash.work(fn ->
-               assert Auth.authenticate(blocked, now: @t0) == {:error, :throttled}
-             end) == [:simulate]
-
-      assert Hash.work(fn ->
-               assert Auth.authenticate(%{checked | password: "wrong"}, now: @t0) ==
-                        {:error, :invalid_credentials}
-             end) == [:valid?]
-    end
-
-    # The native throttle's constants, as this backend counts for it: five
-    # free failures, then 2^(n-5) seconds from the last, capped at 15 minutes;
-    # an attempt waits for the longer of its two keys' waits.
-    @tag verifies: "ash-throttle"
-    test "the backoff doubles from the last failure to a 15-minute cap; the longer key's wait holds" do
-      {_user, creds} = Fixtures.user!(%{})
-
-      last =
-        Enum.reduce(1..15, @t0, fn n, last ->
-          wait = if n <= 5, do: 0, else: Integer.pow(2, n - 6) * 1_000
-          at = DateTime.add(last, wait, :millisecond)
-
-          if wait > 0 do
-            early = DateTime.add(at, -1, :millisecond)
-            assert Auth.authenticate(creds, now: early) == {:error, :throttled}
-          end
-
-          fail_times(creds, 1, now: at)
-          at
-        end)
-
-      # Fifteen failures would wait 2^10 s; the cap is 900 s.
-      assert Auth.authenticate(creds, now: DateTime.add(last, 899_999, :millisecond)) ==
-               {:error, :throttled}
-
-      assert {:ok, _} = Auth.authenticate(creds, now: DateTime.add(last, 900_000, :millisecond))
-
-      # pat: five failures from .30 (both keys wait 1 s), a sixth from .31
-      # (her username now waits 2 s). From .30 after 1.5 s, the address is
-      # free but her username is not; another user from .30 signs in.
-      {_user, pat} = Fixtures.user!(%{})
-      {_user, quinn} = Fixtures.user!(%{})
-      fail_times(pat, 5, remote_ip: "192.0.2.30", now: @t0)
-      fail_times(pat, 1, remote_ip: "192.0.2.31", now: at(1_000))
-
-      assert Auth.authenticate(pat, remote_ip: "192.0.2.30", now: at(2_500)) ==
-               {:error, :throttled}
-
-      assert {:ok, _} = Auth.authenticate(quinn, remote_ip: "192.0.2.30", now: at(2_500))
-      assert {:ok, _} = Auth.authenticate(pat, remote_ip: "192.0.2.30", now: at(3_000))
-
-      # A disabled user's refusals count too, even with the right password.
-      {user, ruth} = Fixtures.user!(%{})
-      :ok = Fixtures.disable!(user)
-      for _ <- 1..5, do: assert(Auth.authenticate(ruth, now: @t0) == {:error, :disabled})
-      assert Auth.authenticate(ruth, now: @t0) == {:error, :throttled}
     end
   end
 
@@ -418,8 +236,10 @@ defmodule Macaw.Auth.Ash.BackendTest do
       {:ok, token, session} = Auth.create_session(user, second_factor_passed: false)
       refute session.second_factor_passed
 
-      :ok = Auth.complete_step(session.id, :password_change)
-      :ok = Auth.complete_step(session.id, :second_factor)
+      # The backend's own callback: Macaw.Auth.complete_step/3 takes only
+      # :password_change since macaw_auth 0.6, as a code completes the second factor.
+      :ok = Macaw.Auth.Ash.complete_step(session.id, :password_change, [])
+      :ok = Macaw.Auth.Ash.complete_step(session.id, :second_factor, [])
 
       {:ok, _, session} = Auth.fetch(token)
       assert session.completed_steps == [:password_change]
@@ -464,7 +284,7 @@ defmodule Macaw.Auth.Ash.BackendTest do
 
       for id <- [revoked.id, revoked_by_ash.id, "no-such-jti", 123],
           step <- [:password_change, :second_factor, :second_factor_enroll] do
-        assert Auth.complete_step(id, step) == {:error, :invalid}
+        assert Macaw.Auth.Ash.complete_step(id, step, []) == {:error, :invalid}
       end
 
       assert Auth.fetch(by_macaw) == {:error, :invalid}
@@ -642,7 +462,7 @@ defmodule Macaw.Auth.Ash.BackendTest do
       {user, _} = Fixtures.user!(%{})
       {:ok, token, session} = Auth.create_session(user, second_factor_passed: false)
 
-      :ok = Auth.complete_step(session.id, :second_factor_enroll)
+      :ok = Macaw.Auth.Ash.complete_step(session.id, :second_factor_enroll, [])
       :ok = Auth.complete_step(session.id, :password_change)
       :ok = Auth.complete_step(session.id, :password_change)
       :ok = Sessions.complete_step(session.id, :not_a_step, [])
@@ -702,7 +522,7 @@ defmodule Macaw.Auth.Ash.BackendTest do
 
       {:docs_v1, _, _, _, _, _, docs} = Code.fetch_docs(Macaw.Auth.Backend)
       callbacks = for {{:callback, name, arity}, _, _, _, _} <- docs, do: {name, arity}
-      assert length(callbacks) == 10
+      assert length(callbacks) == 14
 
       for {name, arity} <- callbacks do
         assert function_exported?(Macaw.Auth.Ash, name, arity), "#{name}/#{arity}"
@@ -751,6 +571,13 @@ defmodule Macaw.Auth.Ash.BackendTest do
         assert Auth.verify_second_factor(session.id, code) == {:error, :unsupported}
       end
 
+      # No ticket is issued, and none is read or completed.
+      assert Macaw.Auth.Ash.enrollment_ticket(user, []) == {:error, :unsupported}
+      assert Macaw.Auth.Ash.enrollment("a ticket", []) == {:error, :unsupported}
+
+      assert Macaw.Auth.Ash.enroll_second_factor("a ticket", "123456", []) ==
+               {:error, :unsupported}
+
       for level <- [:enrolled, :required] do
         assert_raise ArgumentError, ~r/second_factor/, fn ->
           Fixtures.user!(%{second_factor: level})
@@ -790,18 +617,28 @@ defmodule Macaw.Auth.Ash.BackendTest do
       end
     end
 
-    @tag verifies: "ash-must-change-unmapped"
-    test "no user owes a password change: must_change_password is false, a session owes nothing" do
+    @tag verifies: "ash-must-change-mapped"
+    test "must_change_password is the configured field's: true owes a password change" do
+      {_user, owing} = Fixtures.user!(%{must_change_password: true})
+      {:ok, user} = Auth.authenticate(owing)
+      assert user.must_change_password
+      {:ok, _token, session} = Auth.create_session(user)
+      assert Auth.pending_step(user, session) == :password_change
+
       {_user, creds} = Fixtures.user!(%{})
       {:ok, user} = Auth.authenticate(creds)
       refute user.must_change_password
-
       {:ok, _token, session} = Auth.create_session(user)
       assert Auth.pending_step(user, session) == nil
+
+      # No field configured: nobody owes one.
+      configure(must_change_password_field: nil)
+      {:ok, user} = Auth.authenticate(owing)
+      refute user.must_change_password
     end
 
     @tag verifies: "ash-known"
-    test "this release's limits: no second factor, no password change, no generator, a row per sign-in" do
+    test "this release's limits: no second factor, no throttle, no generator, a row per sign-in" do
       {_user, creds} = Fixtures.user!(%{})
       {:ok, user} = Auth.authenticate(creds)
       {:ok, ^user} = Auth.authenticate(creds)
@@ -814,10 +651,15 @@ defmodule Macaw.Auth.Ash.BackendTest do
 
       assert purposes == ["revocation", "revocation"]
 
-      refute user.must_change_password
       {:ok, _token, session} = Auth.create_session(user)
       assert Auth.pending_step(user, session) == nil
       assert Auth.verify_second_factor(session.id, "123456") == {:error, :unsupported}
+      assert Auth.enrollment_ticket(user) == {:error, :unsupported}
+
+      # No throttle: a sixth wrong password is checked like the first.
+      wrong = %{creds | password: "wrong"}
+      for _ <- 1..6, do: assert(Auth.authenticate(wrong) == {:error, :invalid_credentials})
+      assert {:ok, _} = Auth.authenticate(creds)
 
       # No generator: the library ships no Mix task.
       {:ok, modules} = :application.get_key(:macaw_auth_ash, :modules)
@@ -908,6 +750,39 @@ defmodule Macaw.Auth.Ash.BackendTest do
       assert {config.token_resource, config.domain} == {Token, Macaw.Auth.Ash.Test.Accounts}
       assert [%AshAuthentication.Strategy.Password{name: :password}] = config.strategies
       assert config.username_field == :username
+    end
+
+    @tag verifies: "ash-config-password-change"
+    test "password_change_action defaults to the primary update; must_change_password_field is optional" do
+      config = Config.parse!(user_resource: User)
+      assert {config.password_change_action, config.must_change_password_field} == {:update, nil}
+
+      assert Config.parse!(user_resource: User, password_change_action: :disable).password_change_action ==
+               :disable
+
+      for name <- [:read, :nope] do
+        assert {:error, message} = Config.parse(user_resource: User, password_change_action: name)
+        assert message =~ "password_change_action: #{inspect(name)} is not an update action of"
+      end
+
+      assert {:error, message} =
+               Config.parse(user_resource: User, must_change_password_field: :nope)
+
+      assert message =~ "must_change_password_field: :nope is not an attribute of"
+
+      no_update = Macaw.Auth.Ash.Test.NoUpdateUser
+
+      assert {:error, message} =
+               Config.parse(user_resource: no_update, domain: Macaw.Auth.Ash.Test.Elsewhere)
+
+      assert message =~ "password_change_action is required"
+
+      assert {:ok, %{password_change_action: nil}} =
+               Config.parse(
+                 user_resource: no_update,
+                 domain: Macaw.Auth.Ash.Test.Elsewhere,
+                 strategies: [:nas]
+               )
     end
 
     # The section's own text: read on every call, the faults' prefix, and

@@ -23,6 +23,9 @@ defmodule Macaw.Auth.Ash.Test.Hash do
     BcryptProvider.valid?(input, hash)
   end
 
+  @doc "What bcrypt reads, as macaw_auth's hashers say it (`Macaw.Auth.Ash.PasswordChange`)."
+  def max_bytes, do: 72
+
   @impl true
   def simulate do
     send(self(), {:hash_work, :simulate})

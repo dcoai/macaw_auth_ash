@@ -34,6 +34,8 @@ config :macaw_auth, Macaw.Auth.Ash,
   display_name_field: :name,                # optional
   source_field: :source,                    # optional; without it every user is "local"
   disabled_field: :disabled_at,             # optional, boolean or timestamp
+  must_change_password_field: :must_change_password,   # optional, boolean
+  password_change_action: :update,          # default: the primary update action
   idle_days: 14                             # 1..3650, at most the user resource's token_lifetime
 ```
 
@@ -53,7 +55,8 @@ and the user resource's `token_lifetime` is a session's absolute limit, so set i
 
 ## How it maps
 
-- **Sign-in.** `authenticate/2` runs the configured strategies in order; the first that knows the user decides, so a wrong password never falls through to another source. A wrong password and an unknown user are one refusal, `:invalid_credentials`, taking one hash each (AshAuthentication's password sign-in hashes against nothing for an unknown user). A disabled user is refused `:disabled`, only after the right password.
+- **Sign-in.** `authenticate/2` runs the configured strategies in order; the first that knows the user decides, so a wrong password never falls through to another source. A wrong password and an unknown user are one refusal, `:invalid_credentials`, taking one hash each (AshAuthentication's password sign-in hashes against nothing for an unknown user). A disabled user is refused `:disabled`, only after the right password. **Failures are not throttled** in this release (#39): limit the sign-in route's request rate (`Macaw.Plug.RateLimit`).
+- **A password change** (`Macaw.Auth.change_password/3`) needs its proof, the current password or `:owed` for a user whose `must_change_password_field` is set. It writes the hash through `password_change_action`, so the resource's own changes run, then revokes and announces every other session of the user, keeping the caller's, under `apply_on_password_change?` too.
 - **Sessions are stored user tokens.** A session is an AshAuthentication user JWT, signed with the resource's own secret, whose row in the token resource holds the `jti` (the session's id), never the JWT, with macaw_auth's metadata (last use, address, agent, steps) in `extra_data`. Revoking sets the row's purpose to `"revocation"`, the state AshAuthentication's own checks refuse, so a revocation means the same to both. Idle sessions expire after `idle_days`; use is recorded at most hourly, and a re-check never extends a session.
 - **The notifier.** A revocation through Ash rather than `Macaw.Auth.revoke/2` (AshAuthentication's sign-out, a revoke by jti, log-out-everywhere) still reaches the user's open pages at once: `Macaw.Auth.Ash.Notifier` announces revocations it is notified of, and the extension announces log-out-everywhere's bulk revocation, which sends no notifications.
 - **LDAP.** `ldap :nas do source {MyApp.Directory, :nas, []} ... end` in the user resource's `strategies` signs a user in against a directory with macaw_auth's escaping, TLS rules (`allow_plaintext: false`), required group and role mapping, provisions their row at first sign-in, and re-derives their roles at every one. A row another source owns is never taken over.

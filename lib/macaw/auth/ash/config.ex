@@ -14,6 +14,8 @@ defmodule Macaw.Auth.Ash.Config do
         display_name_field: :name,              # optional
         source_field: :source,                  # optional; without it every user is "local"
         disabled_field: :disabled_at,           # optional, boolean or timestamp
+        must_change_password_field: :must_change_password,   # optional, boolean
+        password_change_action: :update,        # default: the primary update action
         idle_days: 14
 
   - `strategies` are AshAuthentication strategy names on the user
@@ -22,6 +24,15 @@ defmodule Macaw.Auth.Ash.Config do
     Each is a password strategy or a `Macaw.Auth.Ash.Strategy.Ldap`.
   - `roles_from` is an attribute holding a list of strings, or `{m, f}`
     called with the user record.
+  - `must_change_password_field`: a boolean attribute; a user whose
+    value is `true` owes a password change (`Macaw.Auth.pending_step/2`),
+    and `Macaw.Auth.Ash.change_password/3` sets it back to `false`.
+    Without it no user owes one.
+  - `password_change_action`: the user resource's update action
+    `Macaw.Auth.Ash.change_password/3` writes a new hash through, so the
+    host's own changes and notifiers run on it. It defaults to the
+    resource's primary update action, and is required when a password
+    strategy is configured and the resource has none.
   - `idle_days`: a session unused this long expires; 1 to 3650, as the
     native backend's `session_idle_days`. **The user resource's
     `token_lifetime` must be at least this long**: the JWT's expiry is a
@@ -59,6 +70,8 @@ defmodule Macaw.Auth.Ash.Config do
     :display_name_field,
     :source_field,
     :disabled_field,
+    :must_change_password_field,
+    :password_change_action,
     roles_from: :roles,
     idle_days: 14
   ]
@@ -73,12 +86,15 @@ defmodule Macaw.Auth.Ash.Config do
           display_name_field: atom() | nil,
           source_field: atom() | nil,
           disabled_field: atom() | nil,
+          must_change_password_field: atom() | nil,
+          password_change_action: atom() | nil,
           roles_from: atom() | {module(), atom()},
           idle_days: pos_integer()
         }
 
   @keys ~w(user_resource token_resource domain strategy strategies roles_from username_field
-           display_name_field source_field disabled_field idle_days)a
+           display_name_field source_field disabled_field must_change_password_field
+           password_change_action idle_days)a
 
   @prefix "config :macaw_auth, Macaw.Auth.Ash: "
 
@@ -145,6 +161,9 @@ defmodule Macaw.Auth.Ash.Config do
          {:ok, display_name_field} <- optional_attribute(user, settings, :display_name_field),
          {:ok, source_field} <- optional_attribute(user, settings, :source_field),
          {:ok, disabled_field} <- optional_attribute(user, settings, :disabled_field),
+         {:ok, must_change_password_field} <-
+           optional_attribute(user, settings, :must_change_password_field),
+         {:ok, password_change_action} <- password_change_action(user, settings, strategies),
          {:ok, roles_from} <- roles_from(user, Keyword.get(settings, :roles_from, :roles)) do
       {:ok,
        %__MODULE__{
@@ -157,6 +176,8 @@ defmodule Macaw.Auth.Ash.Config do
          display_name_field: display_name_field,
          source_field: source_field,
          disabled_field: disabled_field,
+         must_change_password_field: must_change_password_field,
+         password_change_action: password_change_action,
          roles_from: roles_from,
          idle_days: idle_days
        }}
@@ -316,6 +337,39 @@ defmodule Macaw.Auth.Ash.Config do
     if is_atom(name) and Ash.Resource.Info.attribute(user, name),
       do: {:ok, name},
       else: {:error, "#{key}: #{inspect(name)} is not an attribute of #{inspect(user)}"}
+  end
+
+  # The update action a password change writes its hash through: the one named, else the
+  # primary update action. Only a host signing in by password needs one, and one that
+  # does is refused at boot without it, never at a user's first change.
+  defp password_change_action(user, settings, strategies) do
+    password? = Enum.any?(strategies, &match?(%AshAuthentication.Strategy.Password{}, &1))
+
+    case Keyword.get(settings, :password_change_action) do
+      nil ->
+        case {Ash.Resource.Info.primary_action(user, :update), password?} do
+          {%{name: name}, _} ->
+            {:ok, name}
+
+          {nil, false} ->
+            {:ok, nil}
+
+          {nil, true} ->
+            {:error,
+             "password_change_action is required (#{inspect(user)} has no primary update " <>
+               "action for a password change to write through)"}
+        end
+
+      name ->
+        case is_atom(name) and Ash.Resource.Info.action(user, name) do
+          %{type: :update} ->
+            {:ok, name}
+
+          _ ->
+            {:error,
+             "password_change_action: #{inspect(name)} is not an update action of #{inspect(user)}"}
+        end
+    end
   end
 
   defp roles_from(user, name) when is_atom(name), do: attribute(user, :roles_from, name)

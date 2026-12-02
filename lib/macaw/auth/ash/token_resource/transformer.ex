@@ -56,26 +56,26 @@ defmodule Macaw.Auth.Ash.TokenResource.Transformer do
     end
   end
 
+  # The revoke-all action spares the session a password change keeps
+  # (`Macaw.Auth.Ash.SpareSession`) and announces what it revoked
+  # (`Macaw.Auth.Ash.AnnounceRevocation`).
   defp announce_on(dsl, action_name) do
-    announce = Macaw.Auth.Ash.AnnounceRevocation
-
     case Resource.Info.action(dsl, action_name) do
       %{type: :update, changes: changes} = action ->
-        if Enum.any?(changes, &match?(%{change: {^announce, _}}, &1)) do
-          dsl
-        else
-          change =
-            Transformer.build_entity!(Resource.Dsl, [:actions, :update], :change,
-              change: announce
-            )
+        added =
+          for change <- [Macaw.Auth.Ash.SpareSession, Macaw.Auth.Ash.AnnounceRevocation],
+              not Enum.any?(changes, &match?(%{change: {^change, _}}, &1)),
+              do:
+                Transformer.build_entity!(Resource.Dsl, [:actions, :update], :change,
+                  change: change
+                )
 
-          Transformer.replace_entity(
-            dsl,
-            [:actions],
-            %{action | changes: changes ++ [change]},
-            &(&1.name == action_name)
-          )
-        end
+        Transformer.replace_entity(
+          dsl,
+          [:actions],
+          %{action | changes: changes ++ added},
+          &(&1.name == action_name)
+        )
 
       _ ->
         dsl
